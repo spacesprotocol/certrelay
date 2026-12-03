@@ -89,7 +89,12 @@ export interface RelayProgress {
   /** Version claimed via /hints (null until it responds). */
   version: RelayVersion | null;
   hintMs?: number;
+  /** Total query time (fetch + verify). */
   queryMs?: number;
+  /** Network + server + download portion of the query. */
+  fetchMs?: number;
+  /** Client-side WASM verification portion of the query. */
+  verifyMs?: number;
   bytes?: number;
   error?: string;
 }
@@ -1062,8 +1067,8 @@ export class Fabric {
       const to = setTimeout(() => attempt.abort(), queryTimeoutMs);
       const t0 = Date.now();
       try {
-        const { zone, bytes } = await this.liveQueryZone(handle, request, url, opts, attempt.signal);
-        return { ok: true as const, zone, bytes, ms: Date.now() - t0 };
+        const { zone, bytes, fetchMs, verifyMs } = await this.liveQueryZone(handle, request, url, opts, attempt.signal);
+        return { ok: true as const, zone, bytes, fetchMs, verifyMs, ms: Date.now() - t0 };
       } catch (e) {
         const timedOut = attempt.signal.aborted && !ac.signal.aborted;
         return { ok: false as const, timedOut, error: errorDetail(e), ms: Date.now() - t0 };
@@ -1117,7 +1122,7 @@ export class Fabric {
           const r = await attemptQuery(url);
           p.queryMs = r.ms;
           if (r.ok && r.zone) {
-            p.stage = "verified"; p.bytes = r.bytes;
+            p.stage = "verified"; p.bytes = r.bytes; p.fetchMs = r.fetchMs; p.verifyMs = r.verifyMs;
             optimisticZone = r.zone; optimisticUrl = url;
             state.zone = r.zone; state.source = url; state.stale = true; state.phase = "optimistic";
             emit(); doFast(r.zone);
@@ -1165,7 +1170,7 @@ export class Fabric {
         const r = await attemptQuery(freshestUrl!);
         fp.queryMs = r.ms;
         if (r.ok && r.zone) {
-          fp.stage = "verified"; fp.bytes = r.bytes;
+          fp.stage = "verified"; fp.bytes = r.bytes; fp.fetchMs = r.fetchMs; fp.verifyMs = r.verifyMs;
           state.zone = r.zone; state.source = freshestUrl; state.stale = false;
           state.phase = "confirmed"; state.changed = true;
           emit(); doFresh(r.zone); finish(); return;
@@ -1214,8 +1219,10 @@ export class Fabric {
     if (!opts?.noCache) {
       const cached = this.zoneCache.get(space);
       const json = cached?.zone.toJson();
-      if (json?.commitment?.onchain) {
-        q.epoch_hint = { root: json.commitment.onchain.state_root, height: json.commitment.onchain.block_height };
+      // commitment is a ProvableOption: { status, value: { onchain } }.
+      const onchain = json?.commitment?.value?.onchain;
+      if (onchain) {
+        q.epoch_hint = { root: onchain.state_root, height: onchain.block_height };
       }
     }
     const request: QueryRequest = { queries: [q] };
@@ -1251,7 +1258,7 @@ export class Fabric {
     url: string,
     opts: ResolveLiveOptions | undefined,
     signal: AbortSignal,
-  ): Promise<{ zone: FabricZone | null; bytes: number }> {
+  ): Promise<{ zone: FabricZone | null; bytes: number; fetchMs: number; verifyMs: number }> {
     const ctx = this.provider.createQueryContext();
     if (!opts?.noCache) {
       for (const q of request.queries) {
@@ -1274,14 +1281,28 @@ export class Fabric {
 
     const init: RequestInit = { signal };
     if (opts?.noCache) init.cache = "no-store";
+    const tf = Date.now();
     const resp = await fetch(queryUrl, init);
     if (!resp.ok) { this.pool.markFailed(url); throw new FabricError(`relay error (${resp.status})`, "relay", resp.status); }
     const bytes = new Uint8Array(await resp.arrayBuffer());
+    const fetchMs = Date.now() - tf;
+    const tv = Date.now();
     const options = this.devMode ? 1 : 0;
     const verified = this.veritas!.verifyWithOptions(ctx, bytes, options);
+    const verifyMs = Date.now() - tv;
     this.pool.markAlive(url);
-    const zone = verified.zones().find((z) => z.handle === handle) ?? null;
-    return { zone, bytes: bytes.length };
+    const zones = verified.zones();
+    // Cache root zones (spaces) so later resolves pass an epoch_hint and the
+    // relay can skip re-sending the ZK receipt — the bulk of the payload.
+    if (!opts?.noCache) {
+      for (const z of zones) {
+        if (z.handle.startsWith("@") || z.handle.startsWith("#")) {
+          this.zoneCache.set(z.handle, { bytes: z.toBytes(), zone: z });
+        }
+      }
+    }
+    const zone = zones.find((z) => z.handle === handle) ?? null;
+    return { zone, bytes: bytes.length, fetchMs, verifyMs };
   }
 
   /** Export a certificate chain for a handle. */
@@ -1368,10 +1389,12 @@ export class Fabric {
         const cached = this.zoneCache.get(space);
         if (cached) {
           const json = cached.zone.toJson();
-          if (json?.commitment?.onchain) {
+          // commitment is a ProvableOption: { status, value: { onchain } }.
+          const onchain = json?.commitment?.value?.onchain;
+          if (onchain) {
             q.epoch_hint = {
-              root: json.commitment.onchain.state_root,
-              height: json.commitment.onchain.block_height,
+              root: onchain.state_root,
+              height: onchain.block_height,
             };
           }
         }
