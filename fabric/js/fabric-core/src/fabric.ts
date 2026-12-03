@@ -23,6 +23,14 @@ export interface FabricOptions {
    * pinned `(url, pubkey)` relays to enable end-to-end anchor verification.
    */
   semiTrusted?: SemiTrustConfig;
+  /**
+   * Automatically refresh anchors and retry once when a resolve fails because
+   * the pinned anchor is stale (the chain advanced past it). Default true.
+   * Refresh respects the trust model: a semi-trusted pool re-pins via quorum,
+   * observed-only re-fetches the latest; a hard trusted pin is never
+   * auto-refreshed (set this false, or call {@link Fabric.refreshAnchors}).
+   */
+  autoRefreshAnchors?: boolean;
 }
 
 /** Per-call resolve options. */
@@ -287,6 +295,16 @@ function toHex(bytes: Uint8Array): string {
   return Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * Whether a verify failure is due to a stale pinned anchor (the chain advanced
+ * past it) — distinct from a genuine verification failure. libveritas's inner
+ * message reads "anchor <x> is stale, oldest is <y>".
+ */
+function isStaleAnchorError(e: unknown): boolean {
+  const msg = errorDetail(e).toLowerCase();
+  return msg.includes("anchor") && msg.includes("stale");
+}
+
 function hexToBytes(hex: string): Uint8Array {
   const bytes = new Uint8Array(hex.length / 2);
   for (let i = 0; i < bytes.length; i++) {
@@ -349,17 +367,56 @@ export class Fabric {
     observed: any[] | null;
   } = { trusted: null, semiTrusted: null, observed: null };
   preferLatest: boolean;
+  autoRefreshAnchors: boolean;
   private semiTrustConfig: SemiTrustConfig;
+  /** In-flight anchor refresh, shared so concurrent stale hits coalesce. */
+  private _anchorRefresh: Promise<boolean> | null = null;
+  private _lastAnchorRefreshAt = 0;
+  private static readonly ANCHOR_REFRESH_COOLDOWN_MS = 3000;
 
   constructor(options: FabricOptions) {
     this.provider = options.provider;
     this.seeds = options.seeds ?? [...DEFAULT_SEEDS];
     this.devMode = options.devMode ?? false;
     this.preferLatest = options.preferLatest ?? true;
+    this.autoRefreshAnchors = options.autoRefreshAnchors ?? true;
     this.semiTrustConfig = options.semiTrusted ?? {
       relays: DEFAULT_SEMI_TRUSTED.map((r) => ({ ...r })),
       quorum: "majority",
     };
+  }
+
+  /**
+   * Refresh anchors when the pinned set has gone stale (chain advanced past it),
+   * respecting the trust model: a semi-trusted pool re-pins via quorum
+   * ({@link refreshSemiTrusted}); otherwise, an observed-only client re-fetches
+   * the latest; a hard trusted pin with no pool is left untouched. Concurrent
+   * callers share one in-flight refresh, and a short cooldown prevents storms.
+   * Returns whether anchors were (or recently were) refreshed.
+   */
+  async refreshAnchors(): Promise<boolean> {
+    if (this._anchorRefresh) return this._anchorRefresh;
+    if (Date.now() - this._lastAnchorRefreshAt < Fabric.ANCHOR_REFRESH_COOLDOWN_MS) {
+      return false;
+    }
+    this._anchorRefresh = (async () => {
+      try {
+        if (this.semiTrustConfig.relays.length > 0) {
+          const r = await this.refreshSemiTrusted();
+          return r.quorumMet;
+        }
+        // Hard trusted pin with no pool: an explicit freeze — never auto-refresh.
+        if (this.anchorEntries.trusted && !this.anchorEntries.observed) return false;
+        await this.updateAnchors(); // observed: re-fetch the latest
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this._lastAnchorRefreshAt = Date.now();
+        this._anchorRefresh = null;
+      }
+    })();
+    return this._anchorRefresh;
   }
 
   private rebuildVeritas(): void {
@@ -1060,7 +1117,8 @@ export class Fabric {
     const hintsRaw = new Map<string, HintsResponse>();
     const progOf = (url: string) => state.relays.find((r) => r.url === url)!;
 
-    const attemptQuery = async (url: string) => {
+    let staleRefreshed = false;
+    const rawAttempt = async (url: string) => {
       const attempt = new AbortController();
       const onAbort = () => attempt.abort();
       ac.signal.addEventListener("abort", onAbort);
@@ -1076,6 +1134,18 @@ export class Fabric {
         clearTimeout(to);
         ac.signal.removeEventListener("abort", onAbort);
       }
+    };
+
+    // Wraps rawAttempt: on a stale-anchor failure, refresh anchors once and
+    // retry the same relay, so a stale pin self-corrects transparently.
+    const attemptQuery = async (url: string): ReturnType<typeof rawAttempt> => {
+      let r = await rawAttempt(url);
+      if (!r.ok && !staleRefreshed && this.autoRefreshAnchors && isStaleAnchorError(r.error)) {
+        staleRefreshed = true;
+        await this.refreshAnchors();
+        r = await rawAttempt(url);
+      }
+      return r;
     };
 
     const run = async () => {
@@ -1409,6 +1479,24 @@ export class Fabric {
   private async query(
     request: QueryRequest,
     opts?: ResolveOptions,
+    retried = false,
+  ): Promise<VerifiedMessageHandle> {
+    try {
+      return await this.queryInner(request, opts);
+    } catch (e) {
+      // The pinned anchor went stale (chain advanced past it): refresh through
+      // the trust-appropriate path and retry exactly once.
+      if (!retried && this.autoRefreshAnchors && isStaleAnchorError(e)) {
+        await this.refreshAnchors();
+        return this.query(request, opts, true);
+      }
+      throw e;
+    }
+  }
+
+  private async queryInner(
+    request: QueryRequest,
+    opts?: ResolveOptions,
   ): Promise<VerifiedMessageHandle> {
     await this.bootstrap();
 
@@ -1460,6 +1548,7 @@ export class Fabric {
     }
 
     let lastErr: Error = new FabricError("no peers available", "no_peers");
+    let staleErr: Error | null = null;
 
     for (const url of relays) {
       try {
@@ -1509,6 +1598,10 @@ export class Fabric {
             undefined,
             { cause: e },
           );
+          // A stale pinned anchor fails every relay the same way; remember it so
+          // it's surfaced (and self-healed) even if a later relay fails for an
+          // unrelated reason and would otherwise mask it.
+          if (isStaleAnchorError(e)) staleErr = lastErr;
         }
       } catch (e) {
         this.pool.markFailed(url);
@@ -1519,7 +1612,9 @@ export class Fabric {
       }
     }
 
-    throw lastErr;
+    // Prefer surfacing a stale-anchor failure (actionable, self-healable) over
+    // an unrelated last error from a different relay.
+    throw staleErr ?? lastErr;
   }
 
   // ── Relay selection ──
