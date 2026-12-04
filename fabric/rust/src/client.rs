@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[cfg(feature = "signing")]
 use libveritas::{
@@ -120,6 +120,11 @@ pub struct Fabric {
     /// Pool of pinned semi-trusted relays + quorum policy, used by
     /// `refresh_semi_trusted`. Configured at construction, swappable at runtime.
     semi_trust_config: Mutex<SemiTrustConfig>,
+    /// Auto-refresh anchors and retry once when a resolve hits a stale pinned
+    /// anchor (the chain advanced past it). Default true.
+    auto_refresh_anchors: bool,
+    /// Last anchor-refresh time (millis since epoch) for the self-heal cooldown.
+    last_anchor_refresh: AtomicU64,
 }
 
 /// Keeps raw anchors from each trust source so they can be merged into one Veritas.
@@ -333,7 +338,17 @@ impl Fabric {
             anchor_pool: Mutex::new(AnchorPool::default()),
             prefer_latest: AtomicBool::new(true),
             semi_trust_config: Mutex::new(SemiTrustConfig::default()),
+            auto_refresh_anchors: true,
+            last_anchor_refresh: AtomicU64::new(0),
         }
+    }
+
+    /// Disable (or re-enable) automatic anchor refresh on a stale-anchor resolve
+    /// failure. On by default; turn off to drive [`Fabric::refresh_anchors`]
+    /// manually (e.g. with a hard trusted pin you never want auto-updated).
+    pub fn with_auto_refresh_anchors(mut self, enabled: bool) -> Self {
+        self.auto_refresh_anchors = enabled;
+        self
     }
 
     pub fn with_dev_mode(mut self) -> Self {
@@ -1004,6 +1019,53 @@ impl Fabric {
         request: &QueryRequest,
         no_cache: bool,
     ) -> Result<(VerifiedMessage, String)> {
+        match self.query_inner(request, no_cache).await {
+            // The pinned anchor went stale (chain advanced past it): refresh
+            // through the trust-appropriate path and retry exactly once.
+            Err(e) if self.auto_refresh_anchors && is_stale_anchor(&e) => {
+                self.refresh_anchors().await;
+                self.query_inner(request, no_cache).await
+            }
+            other => other,
+        }
+    }
+
+    /// Refresh anchors when the pinned set is stale, respecting the trust model:
+    /// a semi-trusted pool re-pins via quorum ([`Fabric::refresh_semi_trusted`]);
+    /// observed-only re-fetches the latest; a hard trusted pin with no pool is
+    /// left untouched. A short cooldown (claimed before refreshing) coalesces
+    /// concurrent stale hits into effectively one refresh.
+    pub async fn refresh_anchors(&self) -> bool {
+        const COOLDOWN_MS: u64 = 3000;
+        let now = now_millis();
+        if now.saturating_sub(self.last_anchor_refresh.load(Ordering::Relaxed)) < COOLDOWN_MS {
+            return false;
+        }
+        // Claim the slot before awaiting so concurrent callers coalesce.
+        self.last_anchor_refresh.store(now, Ordering::Relaxed);
+
+        if !self.semi_trust_config.lock().unwrap().relays.is_empty() {
+            return self
+                .refresh_semi_trusted()
+                .await
+                .map(|r| r.quorum_met)
+                .unwrap_or(false);
+        }
+        // A hard trusted pin with no pool is an explicit freeze — never auto-refresh.
+        {
+            let pool = self.anchor_pool.lock().unwrap();
+            if !pool.trusted.is_empty() && pool.observed.is_empty() {
+                return false;
+            }
+        }
+        self.update_anchors(TrustKind::Observed).await.is_ok()
+    }
+
+    async fn query_inner(
+        &self,
+        request: &QueryRequest,
+        no_cache: bool,
+    ) -> Result<(VerifiedMessage, String)> {
         self.bootstrap().await?;
         let mut ctx = QueryContext::new();
         // Seed verification from cached zones unless bypassing the cache.
@@ -1063,6 +1125,7 @@ impl Fabric {
         let hints_param = hint_parts.join(",");
 
         let mut last_err = Error::NoPeers;
+        let mut stale_err: Option<Error> = None;
         for url in relays {
             let mut req = self
                 .http
@@ -1126,11 +1189,20 @@ impl Fabric {
                 }
                 Err(e) => {
                     self.pool.mark_failed(url);
-                    last_err = Error::Verify(e);
+                    let err = Error::Verify(e);
+                    // A stale pinned anchor fails every relay the same way;
+                    // remember it so it's surfaced (and self-healed) even if a
+                    // later relay fails for an unrelated reason that would mask it.
+                    if is_stale_anchor(&err) {
+                        stale_err = Some(err);
+                    } else {
+                        last_err = err;
+                    }
                 }
             }
         }
-        Err(last_err)
+        // Prefer surfacing a stale-anchor failure (actionable, self-healable).
+        Err(stale_err.unwrap_or(last_err))
     }
 
     /// Pick up to `count` relays sorted by freshest zone data for the specified query request.
@@ -1388,6 +1460,20 @@ fn epoch_hint_from_zone(zone: &Zone) -> Option<EpochHint> {
     } else {
         None
     }
+}
+
+/// Whether a resolve error is a stale pinned anchor (the chain advanced past
+/// it) — distinct from a genuine verification failure, so only this triggers a
+/// self-healing refresh + retry.
+fn is_stale_anchor(e: &Error) -> bool {
+    matches!(e, Error::Verify(MessageError::AnchorStale { .. }))
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 async fn fetch_peers(http: &reqwest::Client, relay_url: &str) -> Result<Vec<PeerInfo>> {
