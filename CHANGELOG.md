@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.2.14](https://github.com/spacesprotocol/certrelay/compare/fabric-v0.2.13...fabric-v0.2.14)
+ - 2026-12-06
+
+### Features
+
+- *(fabric-js)* ResolveLive supports nested handles
+- *(fabric-js)* UseResolveLive React hook (web + RN)
+- *(fabric-js)* Expose FabricZone.numId (genesis-derived, don't re-derive)
+
 ## [0.2.13](https://github.com/spacesprotocol/certrelay/compare/fabric-v0.2.12...fabric-v0.2.13)
  - 2026-12-06
 
