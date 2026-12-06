@@ -9,6 +9,13 @@
 /** A verified zone returned from resolution. */
 export interface FabricZone {
   handle: string;
+  /**
+   * The handle's numeric identity (`num1…`, bech32m) — the hash of its
+   * **genesis** script pubkey, computed during verification. Stable across key
+   * rotations/transfers, so never re-derive it from the current controlling
+   * key. `null` for spaces (which have no num). Read this; don't recompute it.
+   */
+  numId: string | null;
   toBytes(): Uint8Array;
   /** Returns the zone data as a parsed JS object. */
   toJson(): any;
@@ -139,6 +146,7 @@ export function wasmProvider(lib: WasmLibveritas): VeritasProvider {
                 (z: any) => ({
                   get handle() { return z.handle; },
                   set handle(v: string) { z.handle = v; },
+                  get numId(): string | null { return (this as unknown as FabricZone).toJson()?.num_id ?? null; },
                   [RAW]: z,
                   toBytes: () => lib.zoneToBytes(z),
                   toJson: () => z,
@@ -175,6 +183,7 @@ export function wasmProvider(lib: WasmLibveritas): VeritasProvider {
             (z: any) => ({
               get handle() { return z.handle; },
               set handle(v: string) { z.handle = v; },
+              get numId(): string | null { return (this as unknown as FabricZone).toJson()?.num_id ?? null; },
               [RAW]: z,
               toBytes: () => lib.zoneToBytes(z),
               toJson: () => z,
@@ -282,6 +291,7 @@ export function reactNativeProvider(
                 (z: any) => ({
                   get handle() { return z.handle; },
                   set handle(v: string) { z.handle = v; },
+                  get numId(): string | null { return (this as unknown as FabricZone).toJson()?.num_id ?? null; },
                   [RAW]: z,
                   toBytes: () => new Uint8Array(lib.zoneToBytes(z)),
                   toJson: () => {
@@ -325,6 +335,7 @@ export function reactNativeProvider(
             (z: any) => ({
               get handle() { return z.handle; },
               set handle(v: string) { z.handle = v; },
+              get numId(): string | null { return (this as unknown as FabricZone).toJson()?.num_id ?? null; },
               [RAW]: z,
               toBytes: () => new Uint8Array(lib.zoneToBytes(z)),
               toJson: () => {

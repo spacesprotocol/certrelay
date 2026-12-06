@@ -1056,7 +1056,7 @@ export class Fabric {
     const hintTimeoutMs = opts?.hintTimeoutMs ?? 2000;
     const queryTimeoutMs = opts?.queryTimeoutMs ?? 2500;
     const deadlineMs = opts?.deadlineMs ?? 10000;
-    const { request, hintsQuery, space } = this.liveBuildRequest(handle, opts);
+    const { hintsQuery, space } = this.liveBuildRequest(handle, opts);
 
     const state: LiveState = {
       handle,
@@ -1125,7 +1125,7 @@ export class Fabric {
       const to = setTimeout(() => attempt.abort(), queryTimeoutMs);
       const t0 = Date.now();
       try {
-        const { zone, bytes, fetchMs, verifyMs } = await this.liveQueryZone(handle, request, url, opts, attempt.signal);
+        const { zone, bytes, fetchMs, verifyMs } = await this.resolveChainVia(handle, url, opts, attempt.signal);
         return { ok: true as const, zone, bytes, fetchMs, verifyMs, ms: Date.now() - t0 };
       } catch (e) {
         const timedOut = attempt.signal.aborted && !ac.signal.aborted;
@@ -1280,23 +1280,15 @@ export class Fabric {
 
   // ── resolveLive helpers ──
 
+  // Build the /hints query + space for the freshness/version step. The actual
+  // per-round query requests are built by the chain walk (buildBatchRequest).
   private liveBuildRequest(
     handle: string,
     opts?: ResolveLiveOptions,
-  ): { request: QueryRequest; hintsQuery: string; space: string } {
-    const { space, label } = parseHandle(handle);
-    const q: Query = { space, handles: label ? [label] : [] };
-    if (!opts?.noCache) {
-      const cached = this.zoneCache.get(space);
-      const json = cached?.zone.toJson();
-      // commitment is a ProvableOption: { status, value: { onchain } }.
-      const onchain = json?.commitment?.value?.onchain;
-      if (onchain) {
-        q.epoch_hint = { root: onchain.state_root, height: onchain.block_height };
-      }
-    }
-    const request: QueryRequest = { queries: [q] };
-    return { request, hintsQuery: hintsQueryString(request), space };
+  ): { hintsQuery: string; space: string } {
+    const { space } = parseHandle(handle);
+    const request = this.buildBatchRequest([handle], opts);
+    return { hintsQuery: hintsQueryString(request), space };
   }
 
   private async liveHint(
@@ -1322,13 +1314,15 @@ export class Fabric {
     }
   }
 
-  private async liveQueryZone(
-    handle: string,
+  // Query a single relay for one round and return ALL verified zones (the
+  // chain walk picks what it needs). Fresh ctx seeded from the zone cache,
+  // mirroring the regular query path.
+  private async liveQueryRelay(
     request: QueryRequest,
     url: string,
     opts: ResolveLiveOptions | undefined,
     signal: AbortSignal,
-  ): Promise<{ zone: FabricZone | null; bytes: number; fetchMs: number; verifyMs: number }> {
+  ): Promise<{ zones: FabricZone[]; bytes: number; fetchMs: number; verifyMs: number }> {
     const ctx = this.provider.createQueryContext();
     if (!opts?.noCache) {
       for (const q of request.queries) {
@@ -1371,8 +1365,62 @@ export class Fabric {
         }
       }
     }
-    const zone = zones.find((z) => z.handle === handle) ?? null;
-    return { zone, bytes: bytes.length, fetchMs, verifyMs };
+    return { zones, bytes: bytes.length, fetchMs, verifyMs };
+  }
+
+  /** Group a batch of handles by space into a QueryRequest, attaching cached
+   *  epoch hints (so the relay can skip the ZK receipt). */
+  private buildBatchRequest(handles: string[], opts?: ResolveLiveOptions): QueryRequest {
+    const bySpace = new Map<string, string[]>();
+    for (const h of handles) {
+      const { space, label } = parseHandle(h);
+      const arr = bySpace.get(space) ?? [];
+      if (label) arr.push(label);
+      bySpace.set(space, arr);
+    }
+    const queries: Query[] = [];
+    for (const [space, labels] of bySpace) {
+      const q: Query = { space, handles: labels };
+      if (!opts?.noCache) {
+        const onchain = this.zoneCache.get(space)?.zone.toJson()?.commitment?.value?.onchain;
+        if (onchain) q.epoch_hint = { root: onchain.state_root, height: onchain.block_height };
+      }
+      queries.push(q);
+    }
+    return { queries };
+  }
+
+  /** Resolve a handle's full (possibly nested) chain against ONE relay, walking
+   *  the lookup round by round. Returns the final leaf zone — so the live engine
+   *  treats a nested resolve exactly like a single one (fast/fresh/fallback all
+   *  key off the leaf). Single-level handles resolve in one round. */
+  private async resolveChainVia(
+    handle: string,
+    url: string,
+    opts: ResolveLiveOptions | undefined,
+    signal: AbortSignal,
+  ): Promise<{ zone: FabricZone | null; bytes: number; fetchMs: number; verifyMs: number }> {
+    const lookup = this.provider.createLookup([handle]);
+    const all: FabricZone[] = [];
+    let bytes = 0;
+    let fetchMs = 0;
+    let verifyMs = 0;
+    let prev: string[] = [];
+    let batch = lookup.start();
+    while (batch.length > 0) {
+      if (arraysEqual(batch, prev)) break; // no progress — avoid a loop
+      const request = this.buildBatchRequest(batch, opts);
+      const r = await this.liveQueryRelay(request, url, opts, signal);
+      all.push(...r.zones);
+      bytes += r.bytes;
+      fetchMs += r.fetchMs;
+      verifyMs += r.verifyMs;
+      prev = batch;
+      batch = lookup.advance(r.zones);
+    }
+    const expanded = lookup.expandZones(all);
+    const zone = expanded.find((z) => z.handle === handle) ?? null;
+    return { zone, bytes, fetchMs, verifyMs };
   }
 
   /** Export a certificate chain for a handle. */
