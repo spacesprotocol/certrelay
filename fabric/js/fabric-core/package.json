@@ -13,17 +13,32 @@
     "./signing": {
       "import": "./dist/signing.js",
       "types": "./dist/signing.d.ts"
+    },
+    "./react": {
+      "import": "./dist/react.js",
+      "types": "./dist/react.d.ts"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc"
   },
   "dependencies": {
     "@noble/curves": "^1.8.0"
   },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@noble/curves": "^1.8.0",
+    "@types/react": "^19.3.3",
     "typescript": "^5.5.0"
   },
   "license": "MIT",
