@@ -340,7 +340,7 @@ public final class Fabric: @unchecked Sendable {
     ///   data is fetched. Useful for reading your own write immediately after publishing.
     public func resolve(_ handle: String, noCache: Bool = false) async throws -> Zone? {
         let zones = try await resolveAll([handle], noCache: noCache)
-        return zones.first(where: { $0.handle == handle })
+        return zones.first(where: { $0.keyname == handle })
     }
 
     /// Resolve a numeric ID to a verified handle. Returns nil if not found.
@@ -477,12 +477,12 @@ public final class Fabric: @unchecked Sendable {
         }
 
         let expanded = try lookup.expandZones(zones: allZones)
-        guard let leaf = expanded.first(where: { $0.handle == handle }) else { return nil }
+        guard let leaf = expanded.first(where: { $0.keyname == handle }) else { return nil }
 
         // Parent spaces (single-label handle @/#) other than the leaf, reversed
         // for parent-first ordering.
         let parents = expanded
-            .filter { ($0.handle.hasPrefix("@") || $0.handle.hasPrefix("#")) && $0.handle != leaf.handle }
+            .filter { ($0.keyname.hasPrefix("@") || $0.keyname.hasPrefix("#")) && $0.keyname != leaf.keyname }
             .reversed()
 
         let certs = try createCertificateChain(subject: handle, certBytesList: allCertBytes)
@@ -495,7 +495,7 @@ public final class Fabric: @unchecked Sendable {
     public func sign(cert: Data, records: Data, secretKey: Data, primary: Bool = true) async throws -> Data {
         try await bootstrap()
         let builder = MessageBuilder()
-        try builder.addHandle(chainBytes: cert, recordsBytes: records)
+        try builder.addKeyname(chainBytes: cert, recordsBytes: records)
         let proofReqJSON = try builder.chainProofRequest()
         let proofBytes = try await prove(Data(proofReqJSON.utf8))
         let result = try builder.build(chainProof: proofBytes)
@@ -577,8 +577,8 @@ public final class Fabric: @unchecked Sendable {
         if !noCache {
             lock.lock()
             for zone in zones {
-                if zone.handle.hasPrefix("@") || zone.handle.hasPrefix("#") {
-                    zoneCache[zone.handle] = zone
+                if zone.keyname.hasPrefix("@") || zone.keyname.hasPrefix("#") {
+                    zoneCache[zone.keyname] = zone
                 }
             }
             lock.unlock()
@@ -596,10 +596,10 @@ public final class Fabric: @unchecked Sendable {
         var qParts = [String]()
         var hintParts = [String]()
         for q in request.queries {
-            try ctx.addRequest(handle: q.space)
+            try ctx.addRequest(keyname: q.space)
             qParts.append(q.space)
             for handle in q.handles where !handle.isEmpty {
-                try ctx.addRequest(handle: "\(handle)\(q.space)")
+                try ctx.addRequest(keyname: "\(handle)\(q.space)")
                 qParts.append("\(handle)\(q.space)")
             }
             if let hint = q.epoch_hint {

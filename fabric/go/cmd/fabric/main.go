@@ -71,8 +71,8 @@ func main() {
 
 	zoneMap := make(map[string]libveritas.Zone)
 	for _, z := range zones {
-		if _, exists := zoneMap[z.Handle]; !exists {
-			zoneMap[z.Handle] = z
+		if _, exists := zoneMap[z.Keyname]; !exists {
+			zoneMap[z.Keyname] = z
 		}
 	}
 

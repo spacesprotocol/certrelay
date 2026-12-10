@@ -163,8 +163,8 @@ async fn test_resolve_all() {
     assert!(
         zones
             .iter()
-            .any(|z| z.handle.to_string() == "alice@sovereign")
-            || zones.iter().any(|z| z.handle.to_string() == "@sovereign"),
+            .any(|z| z.keyname.to_string() == "alice@sovereign")
+            || zones.iter().any(|z| z.keyname.to_string() == "@sovereign"),
         "should contain alice or root zone"
     );
 }
@@ -220,7 +220,7 @@ async fn test_resolve_all_partial() {
     assert!(
         !zones
             .iter()
-            .any(|z| z.handle.to_string() == "nobody@sovereign"),
+            .any(|z| z.keyname.to_string() == "nobody@sovereign"),
         "nonexistent handle should not be in results"
     );
     assert!(zones.len() >= 1, "should have at least the existing handle");

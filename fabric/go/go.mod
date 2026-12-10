@@ -4,7 +4,7 @@ go 1.22
 
 require (
 	github.com/btcsuite/btcd/btcec/v2 v2.3.6
-	github.com/spacesprotocol/libveritas-go v0.4.6
+	github.com/spacesprotocol/libveritas-go v0.5.0
 )
 
 require (

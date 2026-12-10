@@ -310,7 +310,9 @@ pub struct AddrMatch {
 /// An entry in an address lookup result.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AddrEntry {
-    /// Canonical/flattened handle name.
+    /// Canonical/flattened keyname. Relays currently serialize this as `handle`;
+    /// the `keyname` alias lets clients accept the new name once relays switch.
+    #[serde(alias = "keyname")]
     pub handle: String,
     /// Human-readable reverse name (from Sig record).
     pub rev: String,

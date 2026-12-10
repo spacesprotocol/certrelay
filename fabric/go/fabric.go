@@ -447,7 +447,7 @@ func (f *Fabric) ResolveWithOptions(handle string, opts ResolveOptions) (*libver
 		return nil, err
 	}
 	for _, z := range zones {
-		if z.Handle == handle {
+		if z.Keyname == handle {
 			return &z, nil
 		}
 	}
@@ -718,7 +718,7 @@ func (f *Fabric) ResolveWithCertsOptions(handle string, opts ResolveOptions) (*R
 
 	var leaf *libveritas.Zone
 	for i := range expanded {
-		if expanded[i].Handle == handle {
+		if expanded[i].Keyname == handle {
 			leaf = &expanded[i]
 			break
 		}
@@ -756,7 +756,7 @@ func (f *Fabric) Sign(cert []byte, records []byte, secretKey []byte, primary boo
 	}
 
 	builder := libveritas.NewMessageBuilder()
-	if err := builder.AddHandle(cert, records); err != nil {
+	if err := builder.AddKeyname(cert, records); err != nil {
 		return nil, fmt.Errorf("adding handle to builder: %w", err)
 	}
 	proofReqJSON, err := builder.ChainProofRequest()
@@ -861,8 +861,8 @@ func (f *Fabric) query(request QueryRequest, opts ResolveOptions) (*libveritas.V
 		zones := verified.Zones()
 		f.mu.Lock()
 		for _, z := range zones {
-			if strings.HasPrefix(z.Handle, "@") || strings.HasPrefix(z.Handle, "#") {
-				f.zoneCache[z.Handle] = z
+			if strings.HasPrefix(z.Keyname, "@") || strings.HasPrefix(z.Keyname, "#") {
+				f.zoneCache[z.Keyname] = z
 			}
 		}
 		f.mu.Unlock()

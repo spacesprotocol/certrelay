@@ -19,7 +19,7 @@ import type { Fabric, LiveState, ResolveLiveOptions } from "./fabric.js";
  * ```tsx
  * const s = useResolveLive(fabric, "alice@bitcoin");
  * if (!s || s.phase === "resolving") return <Spinner />;
- * return <Handle name={s.zone?.handle} num={s.zone?.numId} pending={s.stale} />;
+ * return <Keyname name={s.zone?.keyname} num={s.zone?.numId} pending={s.stale} />;
  * ```
  */
 export function useResolveLive(
