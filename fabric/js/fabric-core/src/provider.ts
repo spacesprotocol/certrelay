@@ -8,9 +8,9 @@
 
 /** A verified zone returned from resolution. */
 export interface FabricZone {
-  handle: string;
+  keyname: string;
   /**
-   * The handle's numeric identity (`num1…`, bech32m) — the hash of its
+   * The keyname's numeric identity (`num1…`, bech32m) — the hash of its
    * **genesis** script pubkey, computed during verification. Stable across key
    * rotations/transfers, so never re-derive it from the current controlling
    * key. `null` for spaces (which have no num). Read this; don't recompute it.
@@ -67,7 +67,7 @@ export interface BuiltMessage {
 }
 
 export interface MessageBuilderHandle {
-  addHandle(chainBytes: Uint8Array, recordsBytes: Uint8Array): void;
+  addKeyname(chainBytes: Uint8Array, recordsBytes: Uint8Array): void;
   chainProofRequest(): any;
   build(chainProof: Uint8Array): BuiltMessage;
 }
@@ -144,8 +144,8 @@ export function wasmProvider(lib: WasmLibveritas): VeritasProvider {
             zones: () =>
               vm.zones().map(
                 (z: any) => ({
-                  get handle() { return z.handle; },
-                  set handle(v: string) { z.handle = v; },
+                  get keyname() { return z.keyname; },
+                  set keyname(v: string) { z.keyname = v; },
                   get numId(): string | null { return (this as unknown as FabricZone).toJson()?.num_id ?? null; },
                   [RAW]: z,
                   toBytes: () => lib.zoneToBytes(z),
@@ -181,8 +181,8 @@ export function wasmProvider(lib: WasmLibveritas): VeritasProvider {
           const expanded = lookup.expandZones(rawZones);
           return expanded.map(
             (z: any) => ({
-              get handle() { return z.handle; },
-              set handle(v: string) { z.handle = v; },
+              get keyname() { return z.keyname; },
+              set keyname(v: string) { z.keyname = v; },
               get numId(): string | null { return (this as unknown as FabricZone).toJson()?.num_id ?? null; },
               [RAW]: z,
               toBytes: () => lib.zoneToBytes(z),
@@ -207,8 +207,8 @@ export function wasmProvider(lib: WasmLibveritas): VeritasProvider {
     createMessageBuilder() {
       const builder = new lib.MessageBuilder();
       return {
-        addHandle(chainBytes: Uint8Array, recordsBytes: Uint8Array) {
-          builder.addHandle(chainBytes, recordsBytes);
+        addKeyname(chainBytes: Uint8Array, recordsBytes: Uint8Array) {
+          builder.addKeyname(chainBytes, recordsBytes);
         },
         chainProofRequest() {
           return builder.chainProofRequest();
@@ -289,8 +289,8 @@ export function reactNativeProvider(
             zones: () =>
               vm.zones().map(
                 (z: any) => ({
-                  get handle() { return z.handle; },
-                  set handle(v: string) { z.handle = v; },
+                  get keyname() { return z.keyname; },
+                  set keyname(v: string) { z.keyname = v; },
                   get numId(): string | null { return (this as unknown as FabricZone).toJson()?.num_id ?? null; },
                   [RAW]: z,
                   toBytes: () => new Uint8Array(lib.zoneToBytes(z)),
@@ -333,8 +333,8 @@ export function reactNativeProvider(
           const expanded = lookup.expandZones(rawZones);
           return expanded.map(
             (z: any) => ({
-              get handle() { return z.handle; },
-              set handle(v: string) { z.handle = v; },
+              get keyname() { return z.keyname; },
+              set keyname(v: string) { z.keyname = v; },
               get numId(): string | null { return (this as unknown as FabricZone).toJson()?.num_id ?? null; },
               [RAW]: z,
               toBytes: () => new Uint8Array(lib.zoneToBytes(z)),
@@ -368,7 +368,7 @@ export function reactNativeProvider(
     createMessageBuilder() {
       const builder = new lib.MessageBuilder();
       return {
-        addHandle(chainBytes: Uint8Array, recordsBytes: Uint8Array) {
+        addKeyname(chainBytes: Uint8Array, recordsBytes: Uint8Array) {
           const chainBuf = chainBytes.buffer.slice(
             chainBytes.byteOffset,
             chainBytes.byteOffset + chainBytes.byteLength,
@@ -377,7 +377,7 @@ export function reactNativeProvider(
             recordsBytes.byteOffset,
             recordsBytes.byteOffset + recordsBytes.byteLength,
           ) as ArrayBuffer;
-          builder.addHandle(chainBuf, recordsBuf);
+          builder.addKeyname(chainBuf, recordsBuf);
         },
         chainProofRequest() {
           return builder.chainProofRequest();
@@ -397,7 +397,7 @@ export function reactNativeProvider(
               },
             },
             unsigned: result.unsigned.map((u: any) => ({
-              handle: () => u.handle(),
+              keyname: () => u.keyname(),
               canonical: () => u.canonical(),
               flags: () => u.flags(),
               setFlags: (f: number) => u.setFlags(f),

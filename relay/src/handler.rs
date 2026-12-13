@@ -108,7 +108,7 @@ impl Handler {
             }
 
             builder.add_update(DataUpdateRequest {
-                handle: parent_cert.subject.clone(),
+                keyname: parent_cert.subject.clone(),
                 records: Some(parent.zone.records.clone()),
                 delegate_records: if let ProvableOption::Exists { value } = parent.zone.delegate {
                     Some(value.records)
@@ -134,7 +134,7 @@ impl Handler {
 
             for handle in handle_entries {
                 builder.add_update(DataUpdateRequest {
-                    handle: handle.cert.subject.clone(),
+                    keyname: handle.cert.subject.clone(),
                     records: Some(handle.zone.records),
                     delegate_records: if let ProvableOption::Exists { value } = handle.zone.delegate
                     {

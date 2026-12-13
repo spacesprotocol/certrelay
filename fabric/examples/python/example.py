@@ -16,15 +16,15 @@ async def example_resolve_intro():
 
 
 async def example_resolve():
-    """Resolve a single handle"""
+    """Resolve a single keyname"""
     # <doc:resolve>
     fabric = Fabric()
     zone = await fabric.resolve("alice@bitcoin")
     if zone is None:
-        print("handle not found")
+        print("keyname not found")
         return
 
-    print(f"Handle found: {zone.handle}")
+    print(f"Keyname found: {zone.keyname}")
     # </doc:resolve>
 
 
@@ -47,7 +47,7 @@ async def example_trust_and_verification():
 
     # Does not require re-resolving, badge now checks
     # whether zone was against a trusted root
-    fabric.badge(zone)  # Orange if handle is sovereign (final certificate)
+    fabric.badge(zone)  # Orange if keyname is sovereign (final certificate)
 
     # Or from a semi-trusted source (e.g. an explorer you trust with qr scanned over HTTPS)
     # .badge() will not show Orange for roots in this trust pool,
@@ -67,7 +67,7 @@ async def example_trust_and_verification():
 
 
 async def example_unpack_records():
-    """Unpack records from a resolved handle"""
+    """Unpack records from a resolved keyname"""
     fabric = Fabric()
     zone = await fabric.resolve("alice@bitcoin")
 
@@ -83,33 +83,33 @@ async def example_unpack_records():
 
 
 async def example_resolve_all():
-    """Resolve multiple handles"""
+    """Resolve multiple keynames"""
     fabric = Fabric()
 
     # <doc:resolve-all>
     zones = await fabric.resolve_all(["alice@bitcoin", "bob@bitcoin"])
 
     for zone in zones:
-        print(f"{zone.handle}: {zone.sovereignty}")
+        print(f"{zone.keyname}: {zone.sovereignty}")
     # </doc:resolve-all>
 
 
 async def example_resolve_with_certs():
-    """Resolve a handle and export its certificate chain in one pass"""
+    """Resolve a keyname and export its certificate chain in one pass"""
     fabric = Fabric()
 
     # <doc:resolve-with-certs>
     resolved = await fabric.resolve_with_certs("alice@bitcoin")
     if resolved is None:
-        print("handle not found")
+        print("keyname not found")
         return
 
-    print(f"handle: {resolved.zone.handle}")
+    print(f"keyname: {resolved.zone.keyname}")
 
     # Parent spaces, immediate parent first. Each zone carries its own
     # commitment/finality (see zone.commitment) for provenance.
     for parent in resolved.parents:
-        print(f"  parent {parent.handle}: {parent.sovereignty}")
+        print(f"  parent {parent.keyname}: {parent.sovereignty}")
 
     # resolved.certs is the full .spacecert chain, ready to persist or verify.
     print(f"cert chain: {len(resolved.certs)} bytes")
@@ -157,10 +157,10 @@ async def example_resolve_by_id():
     # <doc:resolve-by-id>
     zone = await fabric.resolve_by_id("num1qx8dtlzq...")
     if zone is None:
-        print("handle not found")
+        print("keyname not found")
         return
 
-    print(f"Handle found: {zone.handle}")
+    print(f"Keyname found: {zone.keyname}")
     # </doc:resolve-by-id>
 
 
@@ -172,7 +172,7 @@ async def example_search_addr():
     zones = await fabric.search_addr("nostr", "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6")
 
     for zone in zones:
-        print(f"{zone.handle}: {zone.sovereignty}")
+        print(f"{zone.keyname}: {zone.sovereignty}")
     # </doc:search-addr>
 
 
@@ -192,7 +192,7 @@ async def example_message_builder():
     # <doc:message-builder>
     cert = CertificateChain.from_slice(cert_bytes)
     builder = MessageBuilder()
-    builder.add_handle(cert, records)
+    builder.add_keyname(cert, records)
 
     proof_bytes = await fabric.prove(builder.chain_proof_request())
     proof = ChainProof.from_slice(proof_bytes)

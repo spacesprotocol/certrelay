@@ -2036,9 +2036,9 @@ dependencies = [
 
 [[package]]
 name = "libveritas"
-version = "0.4.6"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8e3fffbc3d54f18fba95be9f41fe81ff7d286f0836555f8947ecb684f39d05a"
+checksum = "1aabd6fd458bfd1d6eb142c02d5a516b36e62aa603e227ec34e38089cfc5c18c"
 dependencies = [
  "base64 0.22.1",
  "borsh",
@@ -2054,9 +2054,9 @@ dependencies = [
 
 [[package]]
 name = "libveritas_testutil"
-version = "0.4.6"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee4f0fa436f25d7f3454c7ba91afe633d3d8e202ff26ac137d0d32554d0a5a3e"
+checksum = "f0aa0f54f09838741c17b295ad34370d2160af283e97b5e027cc98fab257333c"
 dependencies = [
  "bitcoin",
  "borsh",

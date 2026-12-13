@@ -25,7 +25,7 @@ print(libveritas.zone_to_json(zone))
 # Resolve multiple handles at once
 zones = f.resolve_all(["alice@bitcoin", "bob@bitcoin"])
 for zone in zones:
-    print(f"{zone.handle}: {len(zone.records.records)} records")
+    print(f"{zone.keyname}: {len(zone.records.records)} records")
 
 # Export a .spacecert certificate chain
 cert_bytes = f.export("alice@bitcoin")

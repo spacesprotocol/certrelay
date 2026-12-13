@@ -60,8 +60,8 @@ export interface ResolvedWithCerts {
 export interface DiscoverResult {
   /** The controlling script-pubkey (hex) that matched the query. */
   controlling_spk: string;
-  /** Full handle name, e.g. "alice@bitcoin". */
-  handle: string;
+  /** Full keyname, e.g. "alice@bitcoin". */
+  keyname: string;
   /** Parent space, e.g. "@bitcoin". */
   space: string;
   epoch_height: number;
@@ -109,7 +109,8 @@ export interface RelayProgress {
 
 /** Immutable snapshot of a {@link LiveResolve}'s progress. */
 export interface LiveState {
-  handle: string;
+  /** The keyname being resolved. */
+  keyname: string;
   /** resolving → optimistic (first verified, maybe stale) → confirmed; or not_found / error. */
   phase: "resolving" | "optimistic" | "confirmed" | "not_found" | "error";
   /** Every relay being consulted, with its live stage/version/timing. */
@@ -755,7 +756,7 @@ export class Fabric {
     const signFn = Fabric._signSchnorr;
 
     const builder = this.provider.createMessageBuilder();
-    builder.addHandle(cert, records);
+    builder.addKeyname(cert, records);
 
     const chainProofReq = builder.chainProofRequest();
     const chainProof = await this.prove(
@@ -892,7 +893,7 @@ export class Fabric {
   /** Resolve a single handle. Returns null if not found. Supports nested names like `hello.alice@bitcoin`. */
   async resolve(handle: string, opts?: ResolveOptions): Promise<FabricZone | null> {
     const zones = await this.resolveAll([handle], opts);
-    return zones.find((z) => z.handle === handle) ?? null;
+    return zones.find((z) => z.keyname === handle) ?? null;
   }
 
   /** Resolve a numeric ID to a verified handle. */
@@ -959,8 +960,13 @@ export class Fabric {
         try {
           const resp = await fetch(`${url}/discover?spks=${encodeURIComponent(ids)}`);
           if (!resp.ok) continue;
-          const rows: DiscoverResult[] = await resp.json();
-          for (const r of rows) seen.set(`${r.controlling_spk}\u0000${r.handle}`, r);
+          // Accept either `keyname` (new) or `handle` (legacy relays) on the wire.
+          const rows: Array<DiscoverResult & { handle?: string }> = await resp.json();
+          for (const raw of rows) {
+            const keyname = raw.keyname ?? raw.handle ?? "";
+            const r: DiscoverResult = { ...raw, keyname };
+            seen.set(`${r.controlling_spk}\u0000${keyname}`, r);
+          }
         } catch {
           // best-effort: skip unreachable/erroring relays
         }
@@ -1059,7 +1065,7 @@ export class Fabric {
     const { hintsQuery, space } = this.liveBuildRequest(handle, opts);
 
     const state: LiveState = {
-      handle,
+      keyname: handle,
       phase: "resolving",
       relays: [],
       checking: 0,
@@ -1360,8 +1366,8 @@ export class Fabric {
     // relay can skip re-sending the ZK receipt — the bulk of the payload.
     if (!opts?.noCache) {
       for (const z of zones) {
-        if (z.handle.startsWith("@") || z.handle.startsWith("#")) {
-          this.zoneCache.set(z.handle, { bytes: z.toBytes(), zone: z });
+        if (z.keyname.startsWith("@") || z.keyname.startsWith("#")) {
+          this.zoneCache.set(z.keyname, { bytes: z.toBytes(), zone: z });
         }
       }
     }
@@ -1419,7 +1425,7 @@ export class Fabric {
       batch = lookup.advance(r.zones);
     }
     const expanded = lookup.expandZones(all);
-    const zone = expanded.find((z) => z.handle === handle) ?? null;
+    const zone = expanded.find((z) => z.keyname === handle) ?? null;
     return { zone, bytes, fetchMs, verifyMs };
   }
 
@@ -1468,7 +1474,7 @@ export class Fabric {
     }
 
     const expanded = lookup.expandZones(allZones);
-    const leaf = expanded.find((z) => z.handle === handle);
+    const leaf = expanded.find((z) => z.keyname === handle);
     if (!leaf) return null;
 
     // Space roots (canonical starts with @ or #) other than the leaf, resolved
@@ -1569,7 +1575,7 @@ export class Fabric {
     // Cache root zones (spaces like "@bitcoin" or "#12-12") unless bypassing.
     if (!opts?.noCache) {
       for (const zone of zones) {
-        const handle = zone.handle;
+        const handle = zone.keyname;
         if (handle.startsWith("@") || handle.startsWith("#")) {
           this.zoneCache.set(handle, { bytes: zone.toBytes(), zone });
         }

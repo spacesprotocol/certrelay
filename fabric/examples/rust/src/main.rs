@@ -18,16 +18,16 @@ async fn example_resolve_intro() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Resolve a single handle
+/// Resolve a single keyname
 async fn example_resolve() -> anyhow::Result<()> {
     // <doc:resolve>
     let fabric = Fabric::new();
     let Some(zone) = fabric.resolve("alice@bitcoin").await? else {
-        println!("handle not found");
+        println!("keyname not found");
         return Ok(());
     };
 
-    println!("Handle found: {}", zone.handle);
+    println!("Keyname found: {}", zone.keyname);
     // </doc:resolve>
 
     Ok(())
@@ -41,7 +41,7 @@ async fn example_trust_and_verification() -> anyhow::Result<()> {
     // Before pinning a trust id: resolve uses observed (peer) state
     // badge() returns Unverified
     let zone = fabric.resolve("alice@bitcoin").await?
-        .expect("handle exists");
+        .expect("keyname exists");
     fabric.badge(&zone); // Unverified
 
     // Pin trust from a QR scan
@@ -52,7 +52,7 @@ async fn example_trust_and_verification() -> anyhow::Result<()> {
 
     // Does not require re-resolving, badge now checks
     // whether zone was verified against a trusted root
-    fabric.badge(&zone); // Orange if handle is sovereign (final certificate)
+    fabric.badge(&zone); // Orange if keyname is sovereign (final certificate)
 
     // Or from a semi-trusted source (e.g. an explorer you trust with qr scanned over HTTPS)
     // .badge() will not show Orange for roots in this trust pool,
@@ -73,10 +73,10 @@ async fn example_trust_and_verification() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Unpack records from a resolved handle
+/// Unpack records from a resolved keyname
 async fn example_unpack_records() -> anyhow::Result<()> {
     let fabric = Fabric::new();
-    let zone = fabric.resolve("alice@bitcoin").await?.expect("handle exists");
+    let zone = fabric.resolve("alice@bitcoin").await?.expect("keyname exists");
 
     // <doc:unpack-records>
     for record in zone.records.iter()? {
@@ -95,7 +95,7 @@ async fn example_unpack_records() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Resolve multiple handles
+/// Resolve multiple keynames
 async fn example_resolve_all() -> anyhow::Result<()> {
     let fabric = Fabric::new();
 
@@ -105,29 +105,29 @@ async fn example_resolve_all() -> anyhow::Result<()> {
         .await?;
 
     for zone in &zones {
-        println!("{}: {:?}", zone.handle, zone.sovereignty);
+        println!("{}: {:?}", zone.keyname, zone.sovereignty);
     }
     // </doc:resolve-all>
 
     Ok(())
 }
 
-/// Resolve a handle and export its certificate chain in one pass
+/// Resolve a keyname and export its certificate chain in one pass
 async fn example_resolve_with_certs() -> anyhow::Result<()> {
     let fabric = Fabric::new();
 
     // <doc:resolve-with-certs>
     let Some(resolved) = fabric.resolve_with_certs("alice@bitcoin").await? else {
-        println!("handle not found");
+        println!("keyname not found");
         return Ok(());
     };
 
-    println!("handle: {}", resolved.zone.handle);
+    println!("keyname: {}", resolved.zone.keyname);
 
     // Parent spaces, immediate parent first. Each zone carries its own
     // commitment/finality (see `zone.commitment`) for provenance.
     for parent in &resolved.parents {
-        println!("  parent {}: {:?}", parent.handle, parent.sovereignty);
+        println!("  parent {}: {:?}", parent.keyname, parent.sovereignty);
     }
 
     // `resolved.certs` is the full .spacecert chain, ready to persist or verify.
@@ -184,11 +184,11 @@ async fn example_resolve_by_id() -> anyhow::Result<()> {
 
     // <doc:resolve-by-id>
     let Some(zone) = fabric.resolve_by_id("num1qx8dtlzq...").await? else {
-        println!("handle not found");
+        println!("keyname not found");
         return Ok(());
     };
 
-    println!("Handle found: {}", zone.handle);
+    println!("Keyname found: {}", zone.keyname);
     // </doc:resolve-by-id>
 
     Ok(())
@@ -204,7 +204,7 @@ async fn example_search_addr() -> anyhow::Result<()> {
         .await?;
 
     for zone in &zones {
-        println!("{}: {:?}", zone.handle, zone.sovereignty);
+        println!("{}: {:?}", zone.keyname, zone.sovereignty);
     }
     // </doc:search-addr>
 
@@ -229,7 +229,7 @@ async fn example_message_builder() -> anyhow::Result<()> {
     // <doc:message-builder>
     let cert = CertificateChain::from_slice(&cert_bytes)?;
     let mut builder = MessageBuilder::new();
-    builder.add_handle(cert, records);
+    builder.add_keyname(cert, records);
 
     let proof = ChainProof::from_slice(
         &fabric.prove(&builder.chain_proof_request()).await?,

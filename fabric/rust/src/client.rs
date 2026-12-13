@@ -759,7 +759,7 @@ impl Fabric {
     /// Like [`resolve`](Self::resolve) but with per-call options (e.g. `no_cache`).
     pub async fn resolve_with_opts(&self, handle: &str, opts: ResolveOpts) -> Result<Option<Zone>> {
         let zones = self.resolve_all_with_opts(&[handle], opts).await?;
-        Ok(zones.into_iter().find(|z| z.handle.to_string() == handle))
+        Ok(zones.into_iter().find(|z| z.keyname.to_string() == handle))
     }
 
     /// Reverse-resolve by a num id to retrieve its human-readable name.
@@ -959,7 +959,7 @@ impl Fabric {
 
         let Some(leaf) = zones
             .iter()
-            .find(|z| z.handle.to_string() == handle)
+            .find(|z| z.keyname.to_string() == handle)
             .cloned()
         else {
             return Ok(None);
@@ -1090,9 +1090,9 @@ impl Fabric {
         if !no_cache {
             res.zones
                 .iter()
-                .filter(|z| z.handle.is_single_label())
+                .filter(|z| z.keyname.is_single_label())
                 .for_each(|z| {
-                    self.root_cache.insert(z.handle.to_string(), z.clone());
+                    self.root_cache.insert(z.keyname.to_string(), z.clone());
                 });
         }
         Ok((res, relay_url))
@@ -1382,7 +1382,7 @@ impl Fabric {
     ) -> Result<Vec<u8>> {
         let chain = CertificateChain::from_slice(cert)?;
         let mut builder = MessageBuilder::new();
-        builder.add_handle(chain, records);
+        builder.add_keyname(chain, records);
         let proof_bytes = self.prove(&builder.chain_proof_request()).await?;
         let proof = ChainProof::from_slice(&proof_bytes)?;
         let (mut message, mut unsigned) = builder.build(proof)?;
