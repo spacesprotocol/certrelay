@@ -3,6 +3,14 @@ use integration_tests::start_relay;
 use libveritas_testutil::fixture::*;
 use std::str::FromStr;
 
+/// libveritas 0.5+ serializes zones with `keyname`; older JSON used `handle`.
+fn zone_keyname(z: &serde_json::Value) -> &str {
+    z["keyname"]
+        .as_str()
+        .or_else(|| z["handle"].as_str())
+        .unwrap_or("")
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_bootstrap() {
     let mut state = ChainState::new();
@@ -291,7 +299,7 @@ async fn test_peek_dumps_stored_zones() {
         .unwrap();
     let root = zones
         .iter()
-        .find(|z| z["handle"] == "@sovereign")
+        .find(|z| zone_keyname(z) == "@sovereign")
         .expect("@sovereign should be in the dump");
     // Fields a UI needs, parsed straight from the stored zone (unverified).
     assert_eq!(root["sovereignty"], "sovereign");
@@ -309,7 +317,7 @@ async fn test_peek_dumps_stored_zones() {
         .await
         .unwrap();
     assert!(
-        zones.iter().any(|z| z["handle"] == "alice@sovereign"),
+        zones.iter().any(|z| zone_keyname(z) == "alice@sovereign"),
         "alice@sovereign should be in the dump, got {zones:?}"
     );
 
