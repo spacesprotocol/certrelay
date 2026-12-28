@@ -480,6 +480,142 @@ fn test_receiptless_root_update_preserves_receipt() {
     );
 }
 
+/// Store `@two-finalized` through the handler and return its root row.
+fn stored_two_finalized(
+    state: &mut ChainState,
+) -> (Handler, FixtureRunner, relay::store::HandleRecord) {
+    let mut runner = FixtureRunner::new(state, two_commits_both_finalized());
+    runner.run(state);
+    let handler = setup_handler(state);
+    let msg = state.message(vec![runner.build_bundle()]);
+    handler.handle_message(msg).unwrap();
+    let root = handler.store.get_handle("@two-finalized").unwrap().unwrap();
+    (handler, runner, root)
+}
+
+/// Replace the stored root row with `cert`, anchored one block earlier so the
+/// original message counts as a fresher proof of the same commitment, and with
+/// the zone recording `cert`'s receipt as the one that was verified.
+fn plant_root(
+    handler: &Handler,
+    root: &relay::store::HandleRecord,
+    cert: libveritas::cert::Certificate,
+) {
+    use libveritas::ProvableOption;
+    use libveritas::cert::Witness;
+    use sha2::Digest;
+
+    let Witness::Root {
+        receipt: Some(receipt),
+    } = &cert.witness
+    else {
+        panic!("planted root must carry a receipt");
+    };
+    let hash: [u8; 32] = sha2::Sha256::digest(borsh::to_vec(receipt).unwrap()).into();
+    let mut zone = root.zone.clone();
+    zone.anchor -= 1;
+    let ProvableOption::Exists { value } = &mut zone.commitment else {
+        panic!("root zone must carry a commitment");
+    };
+    value.receipt_hash = Some(hash);
+
+    handler
+        .store
+        .delete_handles(&["@two-finalized".to_string()])
+        .unwrap();
+    handler
+        .store
+        .update_handles(&[relay::store::HandleRecord {
+            cert,
+            zone,
+            epoch_height: root.epoch_height,
+            offchain_seq: root.offchain_seq,
+            delegate_offchain_seq: root.delegate_offchain_seq,
+        }])
+        .unwrap();
+}
+
+fn root_journal(record: &relay::store::HandleRecord) -> Vec<u8> {
+    match &record.cert.witness {
+        libveritas::cert::Witness::Root { receipt: Some(r) } => r.journal.bytes.clone(),
+        _ => panic!("root cert carries no receipt"),
+    }
+}
+
+/// After a circuit change, the receipt a relay holds for a commitment no
+/// longer verifies for clients, but the stored zone still marks it verified —
+/// so a re-proved receipt for the same commitment used to be dropped unread and
+/// the old one served forever. A current-circuit receipt must replace a stored
+/// one that was made for an older circuit.
+#[test]
+fn test_reproof_replaces_receipt_from_older_circuit() {
+    use libveritas::cert::Witness;
+
+    let mut state = ChainState::new();
+    let (handler, mut runner, root) = stored_two_finalized(&mut state);
+    let current_journal = root_journal(&root);
+
+    // What a pre-upgrade relay holds: the same commitment, proven by a receipt
+    // whose journal names a different step circuit (first word of the policy).
+    let mut old = root.cert.clone();
+    if let Witness::Root { receipt: Some(r) } = &mut old.witness {
+        r.journal.bytes[0] ^= 1;
+    }
+    plant_root(&handler, &root, old);
+    let planted = handler.store.get_handle("@two-finalized").unwrap().unwrap();
+    assert_ne!(
+        root_journal(&planted),
+        current_journal,
+        "precondition: the stored receipt is for another circuit"
+    );
+
+    // The operator re-proves and republishes the same commitment.
+    let msg = state.message(vec![runner.build_bundle()]);
+    handler.handle_message(msg).unwrap();
+
+    let after = handler.store.get_handle("@two-finalized").unwrap().unwrap();
+    assert_eq!(
+        root_journal(&after),
+        current_journal,
+        "the current-circuit receipt must replace the one from the older circuit"
+    );
+}
+
+/// The protection the cached receipt gives must hold everywhere else: a
+/// different receipt for a commitment already verified under the current
+/// circuit is still dropped unread, not verified and not stored.
+#[test]
+fn test_current_circuit_receipt_is_not_replaced() {
+    use libveritas::cert::Witness;
+
+    let mut state = ChainState::new();
+    let (handler, mut runner, root) = stored_two_finalized(&mut state);
+    let current_journal = root_journal(&root);
+    plant_root(&handler, &root, root.cert.clone());
+
+    // Same commitment, current circuit, but not the receipt we hold: its
+    // journal no longer matches the chain, so verifying it would reject the
+    // whole message. It has to be ignored instead.
+    let mut bundle = runner.build_bundle();
+    let receipt = bundle.receipt.as_mut().expect("bundle carries a receipt");
+    receipt.journal.bytes[64] ^= 1;
+    let msg = state.message(vec![bundle]);
+    handler
+        .handle_message(msg)
+        .expect("an unread receipt cannot fail the message");
+
+    let after = handler.store.get_handle("@two-finalized").unwrap().unwrap();
+    assert!(matches!(
+        after.cert.witness,
+        Witness::Root { receipt: Some(_) }
+    ));
+    assert_eq!(
+        root_journal(&after),
+        current_journal,
+        "the verified receipt must be kept"
+    );
+}
+
 #[test]
 fn test_all_fixtures() {
     let fixtures: Vec<(&str, Fixture, Vec<&str>)> = vec![
