@@ -228,6 +228,73 @@ impl Handler {
         self.handle_message_opts(msg, &HashSet::new(), true)
     }
 
+    /// Whether `msg` carries a current-circuit ZK receipt for `zone`'s space
+    /// while the receipt stored for it was made for a different circuit.
+    ///
+    /// A receipt is bound to the guest images that produced it. When those
+    /// change (libveritas 0.6.0, for a risc0 soundness fix) every receipt
+    /// verified before stops verifying for clients on the new circuit, yet the
+    /// stored zone still records it as verified, so a re-proved receipt for
+    /// the same commitment would be dropped unread and the old one kept
+    /// forever.
+    ///
+    /// Deliberately narrow. It is false for the receipt already held, for an
+    /// incoming receipt that does not claim the current circuit (an older
+    /// relay syncing its copy), and for any space whose stored receipt is
+    /// already current — so once a space is re-proved this never fires for it
+    /// again, and everything else behaves as before.
+    fn offers_reproof(&self, msg: &msg::Message, zone: &Zone) -> bool {
+        use libveritas::constants::{FOLD_ID, STEP_ID};
+        use libveritas_zk::guest::Commitment;
+        use sha2::Digest;
+
+        let is_current = |c: &Commitment| c.policy_step == STEP_ID && c.policy_fold == FOLD_ID;
+
+        let Some(space) = zone.canonical.space() else {
+            return false;
+        };
+        let Some(incoming) = msg
+            .spaces
+            .iter()
+            .find(|b| b.subject == space)
+            .and_then(|b| b.receipt.as_ref())
+        else {
+            return false;
+        };
+        // Cheap rejections first: a receipt that does not claim the current
+        // circuit, or the very receipt already verified (every routine
+        // republish). Neither reads the stored certificate.
+        if !incoming
+            .journal
+            .decode::<Commitment>()
+            .is_ok_and(|c| is_current(&c))
+        {
+            return false;
+        }
+        let ProvableOption::Exists { value: stored } = &zone.commitment else {
+            return false;
+        };
+        let Some(stored_hash) = stored.receipt_hash else {
+            return false;
+        };
+        let Ok(bytes) = borsh::to_vec(incoming) else {
+            return false;
+        };
+        if sha2::Sha256::digest(&bytes).as_slice() == stored_hash.as_slice() {
+            return false;
+        }
+        // Only now load the stored certificate: was its receipt made for an
+        // older circuit?
+        match self.store.get_handle(&space.to_string()) {
+            Ok(Some(rec)) => matches!(
+                &rec.cert.witness,
+                Witness::Root { receipt: Some(r) }
+                    if !r.journal.decode::<Commitment>().is_ok_and(|c| is_current(&c))
+            ),
+            _ => false,
+        }
+    }
+
     /// [`Handler::handle_message`] with a set of spaces whose **first
     /// inserts** must be skipped (retention admission gate under storage
     /// pressure). Updates to existing handles are never gated.
@@ -268,6 +335,14 @@ impl Handler {
         let spaces: Vec<&SLabel> = msg.spaces.iter().map(|s| &s.subject).collect();
         let zones = self.store.get_zones(&spaces)?;
         for zone in zones {
+            // A stored zone's receipt_hash makes libveritas skip the incoming
+            // receipt for the same commitment. That is what keeps a garbage
+            // receipt from displacing a verified one, but it equally keeps
+            // out a re-proof after a circuit change. Withhold the zone in that
+            // one case, so the new receipt is verified like a first publish.
+            if self.offers_reproof(&msg, &zone) {
+                continue;
+            }
             ctx.add_zone(zone);
         }
 
