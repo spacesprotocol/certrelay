@@ -15,6 +15,7 @@ path = "src/bin/monitor.rs"
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 libveritas = { workspace = true }
+libveritas_zk = "0.1"
 resolver = { path = "../fabric", package = "fabric-resolver", default-features = false }
 spaces_protocol = { workspace = true }
 spaces_client = { workspace = true }

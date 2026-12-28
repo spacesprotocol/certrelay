@@ -11,6 +11,13 @@ export type {
   VerificationBadge,
   ScanParams,
   SignSchnorrFn,
+  DiscoverResult,
+  ResolveLiveOptions,
+  LiveResolve,
+  LiveState,
+  RelayProgress,
+  RelayStage,
+  RelayVersion,
 } from "./fabric.js";
 export { RelayPool } from "./pool.js";
 export { compareHints } from "./hints.js";

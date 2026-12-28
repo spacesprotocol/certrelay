@@ -12,17 +12,17 @@ async function exampleResolveIntro() {
     // </doc:resolve-intro>
 }
 
-/// Resolve a single handle
+/// Resolve a single keyname
 async function exampleResolve() {
     // <doc:resolve>
     const fabric = new Fabric();
     const zone = await fabric.resolve("alice@bitcoin");
     if (!zone) {
-        console.log("handle not found");
+        console.log("keyname not found");
         return;
     }
 
-    console.log(`Handle found: ${zone.handle}`);
+    console.log(`Keyname found: ${zone.keyname}`);
     // </doc:resolve>
 }
 
@@ -45,7 +45,7 @@ async function exampleTrustAndVerification() {
 
     // Does not require re-resolving, badge now checks
     // whether the zone's anchor_hash is in the trusted set
-    fabric.badge(zone); // "orange" if handle is sovereign (final certificate)
+    fabric.badge(zone); // "orange" if keyname is sovereign (final certificate)
 
     // Or from a semi-trusted source (e.g. an explorer you trust with qr scanned over HTTPS)
     // .badge() will not show "orange" for roots in this trust pool,
@@ -62,7 +62,7 @@ async function exampleTrustAndVerification() {
     // </doc:verification>
 }
 
-/// Unpack records from a resolved handle
+/// Unpack records from a resolved keyname
 async function exampleUnpackRecords() {
     const fabric = new Fabric();
     const zone = await fabric.resolve("alice@bitcoin");
@@ -80,7 +80,7 @@ async function exampleUnpackRecords() {
     // </doc:unpack-records>
 }
 
-/// Resolve multiple handles
+/// Resolve multiple keynames
 async function exampleResolveAll() {
     const fabric = new Fabric();
 
@@ -88,28 +88,28 @@ async function exampleResolveAll() {
     const zones = await fabric.resolveAll(["alice@bitcoin", "bob@bitcoin"]);
 
     for (const zone of zones) {
-        console.log(`${zone.handle}`);
+        console.log(`${zone.keyname}`);
     }
     // </doc:resolve-all>
 }
 
-/// Resolve a handle and export its certificate chain in one pass
+/// Resolve a keyname and export its certificate chain in one pass
 async function exampleResolveWithCerts() {
     const fabric = new Fabric();
 
     // <doc:resolve-with-certs>
     const resolved = await fabric.resolveWithCerts("alice@bitcoin");
     if (!resolved) {
-        console.log("handle not found");
+        console.log("keyname not found");
         return;
     }
 
-    console.log(`handle: ${resolved.zone.handle}`);
+    console.log(`keyname: ${resolved.zone.keyname}`);
 
     // Parent spaces, immediate parent first. Each zone carries its own
     // commitment/finality (see zone.toJson().commitment) for provenance.
     for (const parent of resolved.parents) {
-        console.log(`  parent ${parent.handle}: ${parent.toJson().sovereignty}`);
+        console.log(`  parent ${parent.keyname}: ${parent.toJson().sovereignty}`);
     }
 
     // resolved.certs is the full .spacecert chain, ready to persist or verify.
@@ -160,11 +160,11 @@ async function exampleResolveById() {
     // <doc:resolve-by-id>
     const zone = await fabric.resolveById("num1qx8dtlzq...");
     if (!zone) {
-        console.log("handle not found");
+        console.log("keyname not found");
         return;
     }
 
-    console.log(`Handle found: ${zone.handle}`);
+    console.log(`Keyname found: ${zone.keyname}`);
     // </doc:resolve-by-id>
 }
 
@@ -176,7 +176,7 @@ async function exampleSearchAddr() {
     const zones = await fabric.searchAddr("nostr", "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6");
 
     for (const zone of zones) {
-        console.log(`${zone.handle}`);
+        console.log(`${zone.keyname}`);
     }
     // </doc:search-addr>
 }
@@ -196,7 +196,7 @@ async function exampleMessageBuilder() {
 
     // <doc:message-builder>
     const builder = new MessageBuilder();
-    builder.addHandle(certBytes, rs.toBytes());
+    builder.addKeyname(certBytes, rs.toBytes());
 
     const chainProofReq = builder.chainProofRequest();
     const chainProof = await fabric.prove(

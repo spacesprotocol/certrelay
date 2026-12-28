@@ -417,7 +417,7 @@ pub async fn ingest_sync_records(
 
         for (cert, zone) in std::iter::once((root_cert, root_zone)).chain(group) {
             builder.add_update(DataUpdateRequest {
-                handle: cert.subject.clone(),
+                keyname: cert.subject.clone(),
                 records: Some(zone.records.clone()),
                 delegate_records: if let ProvableOption::Exists { value } = zone.delegate {
                     Some(value.records)

@@ -25,7 +25,7 @@ func exampleResolveIntro() error {
 	return nil
 }
 
-/// Resolve a single handle
+/// Resolve a single keyname
 func exampleResolve() error {
 	// <doc:resolve>
 	f := fabric.New()
@@ -34,11 +34,11 @@ func exampleResolve() error {
 		return err
 	}
 	if zone == nil {
-		fmt.Println("handle not found")
+		fmt.Println("keyname not found")
 		return nil
 	}
 
-	fmt.Printf("Handle found: %s\n", zone.Handle)
+	fmt.Printf("Keyname found: %s\n", zone.Keyname)
 	// </doc:resolve>
 
 	return nil
@@ -68,7 +68,7 @@ func exampleTrustAndVerification() error {
 
 	// Does not require re-resolving, badge now checks
 	// whether zone was against a trusted root
-	f.Badge(*zone) // Orange if handle is sovereign (final certificate)
+	f.Badge(*zone) // Orange if keyname is sovereign (final certificate)
 
 	// Or from a semi-trusted source (e.g. an explorer you trust with qr scanned over HTTPS)
 	// .Badge() will not show Orange for roots in this trust pool,
@@ -91,7 +91,7 @@ func exampleTrustAndVerification() error {
 	return nil
 }
 
-/// Unpack records from a resolved handle
+/// Unpack records from a resolved keyname
 func exampleUnpackRecords() error {
 	f := fabric.New()
 	zone, err := f.Resolve("alice@bitcoin")
@@ -118,7 +118,7 @@ func exampleUnpackRecords() error {
 	return nil
 }
 
-/// Resolve multiple handles
+/// Resolve multiple keynames
 func exampleResolveAll() error {
 	f := fabric.New()
 
@@ -129,14 +129,14 @@ func exampleResolveAll() error {
 	}
 
 	for _, zone := range zones {
-		fmt.Printf("%s: %s\n", zone.Handle, zone.Sovereignty)
+		fmt.Printf("%s: %s\n", zone.Keyname, zone.Sovereignty)
 	}
 	// </doc:resolve-all>
 
 	return nil
 }
 
-/// Resolve a handle and export its certificate chain in one pass
+/// Resolve a keyname and export its certificate chain in one pass
 func exampleResolveWithCerts() error {
 	f := fabric.New()
 
@@ -146,16 +146,16 @@ func exampleResolveWithCerts() error {
 		return err
 	}
 	if resolved == nil {
-		fmt.Println("handle not found")
+		fmt.Println("keyname not found")
 		return nil
 	}
 
-	fmt.Printf("handle: %s\n", resolved.Zone.Handle)
+	fmt.Printf("keyname: %s\n", resolved.Zone.Keyname)
 
 	// Parent spaces, immediate parent first. Each zone carries its own
 	// commitment/finality (see zone.Commitment) for provenance.
 	for _, parent := range resolved.Parents {
-		fmt.Printf("  parent %s: %s\n", parent.Handle, parent.Sovereignty)
+		fmt.Printf("  parent %s: %s\n", parent.Keyname, parent.Sovereignty)
 	}
 
 	// resolved.Certs is the full .spacecert chain, ready to persist or verify.
@@ -229,11 +229,11 @@ func exampleResolveById() error {
 		return err
 	}
 	if zone == nil {
-		fmt.Println("handle not found")
+		fmt.Println("keyname not found")
 		return nil
 	}
 
-	fmt.Printf("Handle found: %s\n", zone.Handle)
+	fmt.Printf("Keyname found: %s\n", zone.Keyname)
 	// </doc:resolve-by-id>
 
 	return nil
@@ -250,7 +250,7 @@ func exampleSearchAddr() error {
 	}
 
 	for _, zone := range zones {
-		fmt.Printf("%s: %s\n", zone.Handle, zone.Sovereignty)
+		fmt.Printf("%s: %s\n", zone.Keyname, zone.Sovereignty)
 	}
 	// </doc:search-addr>
 
@@ -281,7 +281,7 @@ func exampleMessageBuilder() error {
 
 	// <doc:message-builder>
 	builder := lv.NewMessageBuilder()
-	if err := builder.AddHandle(certBytes, records.ToBytes()); err != nil {
+	if err := builder.AddKeyname(certBytes, records.ToBytes()); err != nil {
 		return err
 	}
 

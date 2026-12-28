@@ -234,7 +234,7 @@ class Fabric:
 
     def resolve(self, handle: str, *, no_cache: bool = False) -> lv.Zone | None:
         zones = self.resolve_all([handle], no_cache=no_cache)
-        return next((z for z in zones if z.handle == handle), None)
+        return next((z for z in zones if z.keyname == handle), None)
 
     def resolve_by_id(self, num_id: str) -> lv.Zone | None:
         """Resolve a numeric ID to a verified handle. Returns None if not found."""
@@ -385,7 +385,7 @@ class Fabric:
             all_zones.extend(zones)
 
         expanded = lookup.expand_zones(all_zones)
-        leaf = next((z for z in expanded if z.handle == handle), None)
+        leaf = next((z for z in expanded if z.keyname == handle), None)
         if leaf is None:
             return None
 
@@ -394,8 +394,8 @@ class Fabric:
         parents = [
             z
             for z in expanded
-            if (z.handle.startswith("@") or z.handle.startswith("#"))
-            and z.handle != leaf.handle
+            if (z.keyname.startswith("@") or z.keyname.startswith("#"))
+            and z.keyname != leaf.keyname
         ]
         parents.reverse()
 
@@ -412,7 +412,7 @@ class Fabric:
         """Build and sign a message. Returns message bytes."""
         self.bootstrap()
         builder = lv.MessageBuilder()
-        builder.add_handle(cert, records)
+        builder.add_keyname(cert, records)
         proof_req_json = builder.chain_proof_request()
         proof_bytes = self.prove(proof_req_json.encode())
         result = builder.build(proof_bytes)
@@ -611,8 +611,8 @@ class Fabric:
             zones = verified.zones()
             with self._lock:
                 for z in zones:
-                    if z.handle.startswith("@") or z.handle.startswith("#"):
-                        self._zone_cache[z.handle] = z
+                    if z.keyname.startswith("@") or z.keyname.startswith("#"):
+                        self._zone_cache[z.keyname] = z
 
         return verified
 

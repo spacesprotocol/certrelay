@@ -48,7 +48,7 @@ struct FabricCLI {
         let zones = try await fabric.resolveAll(handles)
 
         for handle in handles {
-            guard let zone = zones.first(where: { $0.handle == handle }) else {
+            guard let zone = zones.first(where: { $0.keyname == handle }) else {
                 fputs("\(handle): not found\n", stderr)
                 continue
             }

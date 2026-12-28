@@ -8,10 +8,10 @@
 # (ca-certificates + tini) into a clean Alpine image, so the resulting
 # image contains no Rust toolchain, no source code and no C build chain.
 #
-# Build:    docker build -t certrelay:latest .
+# Build:    docker build -t horologger/certrelay:v0.4.0 .
 # Run:      docker run --rm -p 7778:7778 -v certrelay-data:/data \
 #               --env-file <(grep ^export setup-spaced-prod-env.sh | sed 's/^export //') \
-#               certrelay:latest
+#               horologger/certrelay:v0.4.0
 
 # NOTE on RUST_VERSION:
 #   Cargo.toml declares `rust-version = "1.85"` as the workspace MSRV, but
@@ -89,6 +89,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # Stage 2: runtime
 # ---------------------------------------------------------------------------
 FROM alpine:${RUNTIME_ALPINE_VERSION} AS runtime
+
+LABEL org.opencontainers.image.title="certrelay" \
+      org.opencontainers.image.version="0.4.0"
 
 # ca-certificates -> outbound HTTPS to checkpoint/peer relays
 # tini            -> proper PID 1 / signal forwarding

@@ -23,6 +23,14 @@ export interface FabricOptions {
    * pinned `(url, pubkey)` relays to enable end-to-end anchor verification.
    */
   semiTrusted?: SemiTrustConfig;
+  /**
+   * Automatically refresh anchors and retry once when a resolve fails because
+   * the pinned anchor is stale (the chain advanced past it). Default true.
+   * Refresh respects the trust model: a semi-trusted pool re-pins via quorum,
+   * observed-only re-fetches the latest; a hard trusted pin is never
+   * auto-refreshed (set this false, or call {@link Fabric.refreshAnchors}).
+   */
+  autoRefreshAnchors?: boolean;
 }
 
 /** Per-call resolve options. */
@@ -52,8 +60,8 @@ export interface ResolvedWithCerts {
 export interface DiscoverResult {
   /** The controlling script-pubkey (hex) that matched the query. */
   controlling_spk: string;
-  /** Full handle name, e.g. "alice@bitcoin". */
-  handle: string;
+  /** Full keyname, e.g. "alice@bitcoin". */
+  keyname: string;
   /** Parent space, e.g. "@bitcoin". */
   space: string;
   epoch_height: number;
@@ -61,6 +69,97 @@ export interface DiscoverResult {
   delegate_offchain_seq: number;
   /** sha256 of the stored zone blob (hex). */
   zone_hash: string;
+}
+
+/** Per-relay version summary surfaced in live resolve progress. */
+export interface RelayVersion {
+  /** Space commitment tip height the relay reports. */
+  epochTip: number;
+  /** Records sequence for the queried handle (or space). */
+  seq: number;
+  /** Relay's chain-snapshot (anchor) tip height. */
+  anchorTip: number;
+}
+
+export type RelayStage =
+  | "pending" // request not yet sent / no response
+  | "hint" // responded to /hints with a version
+  | "querying" // a /query is in flight to this relay
+  | "verified" // produced the current verified zone
+  | "empty" // responded but doesn't have the handle
+  | "failed" // error / non-2xx
+  | "timeout"; // exceeded its deadline
+
+/** Live status of one relay in a {@link LiveResolve}. */
+export interface RelayProgress {
+  url: string;
+  stage: RelayStage;
+  /** Version claimed via /hints (null until it responds). */
+  version: RelayVersion | null;
+  hintMs?: number;
+  /** Total query time (fetch + verify). */
+  queryMs?: number;
+  /** Network + server + download portion of the query. */
+  fetchMs?: number;
+  /** Client-side WASM verification portion of the query. */
+  verifyMs?: number;
+  bytes?: number;
+  error?: string;
+}
+
+/** Immutable snapshot of a {@link LiveResolve}'s progress. */
+export interface LiveState {
+  /** The keyname being resolved. */
+  keyname: string;
+  /** resolving → optimistic (first verified, maybe stale) → confirmed; or not_found / error. */
+  phase: "resolving" | "optimistic" | "confirmed" | "not_found" | "error";
+  /** Every relay being consulted, with its live stage/version/timing. */
+  relays: RelayProgress[];
+  /** Relays whose hint is still in flight. */
+  checking: number;
+  /** Relays that have responded (hint or query). */
+  responded: number;
+  /** Current best zone (optimistic until `phase === "confirmed"`). */
+  zone: FabricZone | null;
+  /** URL the current `zone` came from. */
+  source: string | null;
+  /** True while `zone` is optimistic and not yet freshness-confirmed. */
+  stale: boolean;
+  /** Set at confirmation: did the confirmed zone differ from the optimistic one. */
+  changed: boolean | null;
+  error: Error | null;
+}
+
+export interface ResolveLiveOptions extends ResolveOptions {
+  /** How many relays to consult (default 4). */
+  relays?: number;
+  /** Per-hint timeout in ms (default 2000). */
+  hintTimeoutMs?: number;
+  /** Per-query timeout in ms before falling back to the next relay (default 2500). */
+  queryTimeoutMs?: number;
+  /** Overall deadline in ms before aborting everything (default 10000). */
+  deadlineMs?: number;
+}
+
+/**
+ * A live, observable resolve. `fast` settles at the first verified (possibly
+ * stale) zone; `fresh` settles once freshness is confirmed (=== fast's value
+ * when nothing newer existed). `subscribe`/async-iteration stream the full
+ * per-relay progress. Every emitted zone is cryptographically verified —
+ * "stale" only ever means "possibly not the newest", never "untrusted".
+ */
+export interface LiveResolve {
+  /** Current snapshot (always readable, even before awaiting). */
+  readonly state: LiveState;
+  /** Subscribe to every state change; returns an unsubscribe fn. */
+  subscribe(cb: (s: LiveState) => void): () => void;
+  /** First verified zone (maybe stale). Rejects only if no relay could answer. */
+  readonly fast: Promise<FabricZone | null>;
+  /** Freshness-confirmed zone (may equal `fast`). */
+  readonly fresh: Promise<FabricZone | null>;
+  /** Abort all in-flight requests. */
+  cancel(): void;
+  [Symbol.asyncIterator](): AsyncIterator<LiveState>;
 }
 
 /**
@@ -197,6 +296,16 @@ function toHex(bytes: Uint8Array): string {
   return Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * Whether a verify failure is due to a stale pinned anchor (the chain advanced
+ * past it) — distinct from a genuine verification failure. libveritas's inner
+ * message reads "anchor <x> is stale, oldest is <y>".
+ */
+function isStaleAnchorError(e: unknown): boolean {
+  const msg = errorDetail(e).toLowerCase();
+  return msg.includes("anchor") && msg.includes("stale");
+}
+
 function hexToBytes(hex: string): Uint8Array {
   const bytes = new Uint8Array(hex.length / 2);
   for (let i = 0; i < bytes.length; i++) {
@@ -259,17 +368,56 @@ export class Fabric {
     observed: any[] | null;
   } = { trusted: null, semiTrusted: null, observed: null };
   preferLatest: boolean;
+  autoRefreshAnchors: boolean;
   private semiTrustConfig: SemiTrustConfig;
+  /** In-flight anchor refresh, shared so concurrent stale hits coalesce. */
+  private _anchorRefresh: Promise<boolean> | null = null;
+  private _lastAnchorRefreshAt = 0;
+  private static readonly ANCHOR_REFRESH_COOLDOWN_MS = 3000;
 
   constructor(options: FabricOptions) {
     this.provider = options.provider;
     this.seeds = options.seeds ?? [...DEFAULT_SEEDS];
     this.devMode = options.devMode ?? false;
     this.preferLatest = options.preferLatest ?? true;
+    this.autoRefreshAnchors = options.autoRefreshAnchors ?? true;
     this.semiTrustConfig = options.semiTrusted ?? {
       relays: DEFAULT_SEMI_TRUSTED.map((r) => ({ ...r })),
       quorum: "majority",
     };
+  }
+
+  /**
+   * Refresh anchors when the pinned set has gone stale (chain advanced past it),
+   * respecting the trust model: a semi-trusted pool re-pins via quorum
+   * ({@link refreshSemiTrusted}); otherwise, an observed-only client re-fetches
+   * the latest; a hard trusted pin with no pool is left untouched. Concurrent
+   * callers share one in-flight refresh, and a short cooldown prevents storms.
+   * Returns whether anchors were (or recently were) refreshed.
+   */
+  async refreshAnchors(): Promise<boolean> {
+    if (this._anchorRefresh) return this._anchorRefresh;
+    if (Date.now() - this._lastAnchorRefreshAt < Fabric.ANCHOR_REFRESH_COOLDOWN_MS) {
+      return false;
+    }
+    this._anchorRefresh = (async () => {
+      try {
+        if (this.semiTrustConfig.relays.length > 0) {
+          const r = await this.refreshSemiTrusted();
+          return r.quorumMet;
+        }
+        // Hard trusted pin with no pool: an explicit freeze — never auto-refresh.
+        if (this.anchorEntries.trusted && !this.anchorEntries.observed) return false;
+        await this.updateAnchors(); // observed: re-fetch the latest
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this._lastAnchorRefreshAt = Date.now();
+        this._anchorRefresh = null;
+      }
+    })();
+    return this._anchorRefresh;
   }
 
   private rebuildVeritas(): void {
@@ -608,7 +756,7 @@ export class Fabric {
     const signFn = Fabric._signSchnorr;
 
     const builder = this.provider.createMessageBuilder();
-    builder.addHandle(cert, records);
+    builder.addKeyname(cert, records);
 
     const chainProofReq = builder.chainProofRequest();
     const chainProof = await this.prove(
@@ -745,7 +893,7 @@ export class Fabric {
   /** Resolve a single handle. Returns null if not found. Supports nested names like `hello.alice@bitcoin`. */
   async resolve(handle: string, opts?: ResolveOptions): Promise<FabricZone | null> {
     const zones = await this.resolveAll([handle], opts);
-    return zones.find((z) => z.handle === handle) ?? null;
+    return zones.find((z) => z.keyname === handle) ?? null;
   }
 
   /** Resolve a numeric ID to a verified handle. */
@@ -812,8 +960,13 @@ export class Fabric {
         try {
           const resp = await fetch(`${url}/discover?spks=${encodeURIComponent(ids)}`);
           if (!resp.ok) continue;
-          const rows: DiscoverResult[] = await resp.json();
-          for (const r of rows) seen.set(`${r.controlling_spk}\u0000${r.handle}`, r);
+          // Accept either `keyname` (new) or `handle` (legacy relays) on the wire.
+          const rows: Array<DiscoverResult & { handle?: string }> = await resp.json();
+          for (const raw of rows) {
+            const keyname = raw.keyname ?? raw.handle ?? "";
+            const r: DiscoverResult = { ...raw, keyname };
+            seen.set(`${r.controlling_spk}\u0000${keyname}`, r);
+          }
         } catch {
           // best-effort: skip unreachable/erroring relays
         }
@@ -890,6 +1043,392 @@ export class Fabric {
     return lookup.expandZones(allZones);
   }
 
+  /**
+   * Live, stale-while-revalidate resolve for a single handle (JS/RN).
+   *
+   * Returns immediately with a {@link LiveResolve}: `fast` settles at the first
+   * verified (possibly stale) zone so a UI can paint, `fresh` settles once
+   * freshness is confirmed, and `subscribe`/async-iteration stream the full
+   * per-relay progress (who's being checked, who responded, with what version).
+   *
+   * Strategy: fire cheap `/hints` to all relays in parallel + an optimistic
+   * `/query` to the first relay (falling back / timing out to the next). When
+   * the hints settle, if the optimistic source is already the freshest →
+   * confirm with no extra proof; otherwise fetch the fresher one (one extra
+   * query) and swap it in. Expensive proofs stay at ~one in the common case.
+   */
+  resolveLive(handle: string, opts?: ResolveLiveOptions): LiveResolve {
+    const count = opts?.relays ?? 4;
+    const hintTimeoutMs = opts?.hintTimeoutMs ?? 2000;
+    const queryTimeoutMs = opts?.queryTimeoutMs ?? 2500;
+    const deadlineMs = opts?.deadlineMs ?? 10000;
+    const { hintsQuery, space } = this.liveBuildRequest(handle, opts);
+
+    const state: LiveState = {
+      keyname: handle,
+      phase: "resolving",
+      relays: [],
+      checking: 0,
+      responded: 0,
+      zone: null,
+      source: null,
+      stale: false,
+      changed: null,
+      error: null,
+    };
+
+    const subs = new Set<(s: LiveState) => void>();
+    const iterQueue: LiveState[] = [];
+    let iterResolve: ((r: IteratorResult<LiveState>) => void) | null = null;
+    let iterDone = false;
+    const snapshot = (): LiveState => ({ ...state, relays: state.relays.map((r) => ({ ...r })) });
+    const emit = () => {
+      const snap = snapshot();
+      for (const cb of subs) {
+        try { cb(snap); } catch { /* isolate subscriber errors */ }
+      }
+      if (iterResolve) { iterResolve({ value: snap, done: false }); iterResolve = null; }
+      else iterQueue.push(snap);
+    };
+
+    let resolveFast!: (z: FabricZone | null) => void;
+    let rejectFast!: (e: unknown) => void;
+    let resolveFresh!: (z: FabricZone | null) => void;
+    let rejectFresh!: (e: unknown) => void;
+    const fast = new Promise<FabricZone | null>((res, rej) => { resolveFast = res; rejectFast = rej; });
+    const fresh = new Promise<FabricZone | null>((res, rej) => { resolveFresh = res; rejectFresh = rej; });
+    fast.catch(() => {}); // avoid unhandledrejection for subscribe-only callers
+    fresh.catch(() => {});
+    let fastSettled = false, freshSettled = false;
+    const doFast = (z: FabricZone | null) => { if (!fastSettled) { fastSettled = true; resolveFast(z); } };
+    const doFresh = (z: FabricZone | null) => { if (!freshSettled) { freshSettled = true; resolveFresh(z); } };
+
+    const ac = new AbortController();
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      iterDone = true;
+      if (iterResolve) { iterResolve({ value: undefined as unknown as LiveState, done: true }); iterResolve = null; }
+    };
+    const deadline = setTimeout(() => { if (!freshSettled) ac.abort(); }, deadlineMs);
+    const failAll = (e: Error) => {
+      state.phase = "error"; state.error = e;
+      if (!fastSettled) { fastSettled = true; rejectFast(e); }
+      if (!freshSettled) { freshSettled = true; rejectFresh(e); }
+      emit(); finish();
+    };
+
+    const hintsRaw = new Map<string, HintsResponse>();
+    const progOf = (url: string) => state.relays.find((r) => r.url === url)!;
+
+    let staleRefreshed = false;
+    const rawAttempt = async (url: string) => {
+      const attempt = new AbortController();
+      const onAbort = () => attempt.abort();
+      ac.signal.addEventListener("abort", onAbort);
+      const to = setTimeout(() => attempt.abort(), queryTimeoutMs);
+      const t0 = Date.now();
+      try {
+        const { zone, bytes, fetchMs, verifyMs } = await this.resolveChainVia(handle, url, opts, attempt.signal);
+        return { ok: true as const, zone, bytes, fetchMs, verifyMs, ms: Date.now() - t0 };
+      } catch (e) {
+        const timedOut = attempt.signal.aborted && !ac.signal.aborted;
+        return { ok: false as const, timedOut, error: errorDetail(e), ms: Date.now() - t0 };
+      } finally {
+        clearTimeout(to);
+        ac.signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    // Wraps rawAttempt: on a stale-anchor failure, refresh anchors once and
+    // retry the same relay, so a stale pin self-corrects transparently.
+    const attemptQuery = async (url: string): ReturnType<typeof rawAttempt> => {
+      let r = await rawAttempt(url);
+      if (!r.ok && !staleRefreshed && this.autoRefreshAnchors && isStaleAnchorError(r.error)) {
+        staleRefreshed = true;
+        await this.refreshAnchors();
+        r = await rawAttempt(url);
+      }
+      return r;
+    };
+
+    const run = async () => {
+      try {
+        await this.bootstrap();
+        const urls = this.pool.shuffledUrls(count);
+        if (urls.length === 0) { failAll(new FabricError("no relays available", "no_peers")); return; }
+        state.relays = urls.map((url) => ({ url, stage: "pending" as RelayStage, version: null }));
+        state.checking = urls.length;
+        emit();
+
+        // Cheap hints to every relay, raced.
+        const hintDone = urls.map((url) =>
+          this.liveHint(url, hintsQuery, opts, ac.signal, hintTimeoutMs)
+            .then((hints) => {
+              const p = progOf(url);
+              state.checking = Math.max(0, state.checking - 1);
+              if (hints) {
+                hintsRaw.set(url, hints);
+                p.version = liveVersion(hints, space, handle);
+                if (p.stage === "pending") p.stage = "hint";
+                state.responded = hintsRaw.size;
+              } else if (p.stage === "pending") {
+                p.stage = "failed"; p.error = "hint failed";
+              }
+              emit();
+            })
+            .catch(() => {
+              const p = progOf(url);
+              state.checking = Math.max(0, state.checking - 1);
+              if (p.stage === "pending") p.stage = ac.signal.aborted ? "timeout" : "failed";
+              emit();
+            }),
+        );
+
+        // Optimistic query: first relay, falling back on empty/fail/timeout.
+        let optimisticZone: FabricZone | null = null;
+        let optimisticUrl: string | null = null;
+        for (const url of urls) {
+          if (ac.signal.aborted) break;
+          const p = progOf(url);
+          if (p.stage === "failed" || p.stage === "timeout" || p.stage === "empty") continue;
+          p.stage = "querying"; emit();
+          const r = await attemptQuery(url);
+          p.queryMs = r.ms;
+          if (r.ok && r.zone) {
+            p.stage = "verified"; p.bytes = r.bytes; p.fetchMs = r.fetchMs; p.verifyMs = r.verifyMs;
+            optimisticZone = r.zone; optimisticUrl = url;
+            state.zone = r.zone; state.source = url; state.stale = true; state.phase = "optimistic";
+            emit(); doFast(r.zone);
+            break;
+          } else if (r.ok) {
+            p.bytes = r.bytes; p.stage = "empty"; emit();
+          } else {
+            p.stage = r.timedOut ? "timeout" : "failed"; p.error = r.error; emit();
+            if (ac.signal.aborted) break;
+          }
+        }
+
+        // Wait for the (bounded) hints to settle, then confirm freshness.
+        await Promise.allSettled(hintDone);
+
+        let freshestUrl: string | null = null;
+        let freshestHints: HintsResponse | null = null;
+        for (const [url, h] of hintsRaw) {
+          if (!freshestHints || compareHints(h, freshestHints) > 0) { freshestHints = h; freshestUrl = url; }
+        }
+
+        if (!optimisticZone) {
+          const anyHas = [...hintsRaw.values()].some((h) => hasHandle(h, space, handle));
+          if (hintsRaw.size > 0 && !anyHas) {
+            state.phase = "not_found"; emit(); doFast(null); doFresh(null); finish(); return;
+          }
+          failAll(new FabricError("resolve failed: no relay returned the handle", "no_peers"));
+          return;
+        }
+
+        const optHints = optimisticUrl ? hintsRaw.get(optimisticUrl) : undefined;
+        const needsFresher = !!(
+          freshestUrl && freshestUrl !== optimisticUrl && freshestHints &&
+          (!optHints || compareHints(freshestHints, optHints) > 0)
+        );
+
+        if (!needsFresher) {
+          state.phase = "confirmed"; state.stale = false; state.changed = false;
+          emit(); doFresh(optimisticZone); finish(); return;
+        }
+
+        // One extra proof: fetch the fresher relay and swap it in.
+        const fp = progOf(freshestUrl!);
+        fp.stage = "querying"; emit();
+        const r = await attemptQuery(freshestUrl!);
+        fp.queryMs = r.ms;
+        if (r.ok && r.zone) {
+          fp.stage = "verified"; fp.bytes = r.bytes; fp.fetchMs = r.fetchMs; fp.verifyMs = r.verifyMs;
+          state.zone = r.zone; state.source = freshestUrl; state.stale = false;
+          state.phase = "confirmed"; state.changed = true;
+          emit(); doFresh(r.zone); finish(); return;
+        }
+        fp.stage = r.ok ? "empty" : r.timedOut ? "timeout" : "failed";
+        if (!r.ok) fp.error = r.error;
+        // Fresher fetch failed → keep the verified optimistic zone.
+        state.phase = "confirmed"; state.stale = false; state.changed = false;
+        emit(); doFresh(optimisticZone); finish();
+      } catch (e) {
+        failAll(e instanceof Error ? e : new FabricError(String(e), "decode"));
+      }
+    };
+    run();
+
+    return {
+      get state() { return snapshot(); },
+      subscribe(cb: (s: LiveState) => void) { subs.add(cb); cb(snapshot()); return () => { subs.delete(cb); }; },
+      fast,
+      fresh,
+      cancel() { ac.abort(); finish(); },
+      [Symbol.asyncIterator]() {
+        return {
+          next(): Promise<IteratorResult<LiveState>> {
+            if (iterQueue.length) return Promise.resolve({ value: iterQueue.shift()!, done: false });
+            if (iterDone) return Promise.resolve({ value: undefined as unknown as LiveState, done: true });
+            return new Promise((res) => { iterResolve = res; });
+          },
+          return(): Promise<IteratorResult<LiveState>> {
+            ac.abort(); finish();
+            return Promise.resolve({ value: undefined as unknown as LiveState, done: true });
+          },
+        };
+      },
+    };
+  }
+
+  // ── resolveLive helpers ──
+
+  // Build the /hints query + space for the freshness/version step. The actual
+  // per-round query requests are built by the chain walk (buildBatchRequest).
+  private liveBuildRequest(
+    handle: string,
+    opts?: ResolveLiveOptions,
+  ): { hintsQuery: string; space: string } {
+    const { space } = parseHandle(handle);
+    const request = this.buildBatchRequest([handle], opts);
+    return { hintsQuery: hintsQueryString(request), space };
+  }
+
+  private async liveHint(
+    url: string,
+    hintsQuery: string,
+    opts: ResolveLiveOptions | undefined,
+    parent: AbortSignal,
+    timeoutMs: number,
+  ): Promise<HintsResponse | null> {
+    const attempt = new AbortController();
+    const onAbort = () => attempt.abort();
+    parent.addEventListener("abort", onAbort);
+    const to = setTimeout(() => attempt.abort(), timeoutMs);
+    try {
+      const init: RequestInit = { signal: attempt.signal };
+      if (opts?.noCache) init.cache = "no-store";
+      const resp = await fetch(`${url}/hints?q=${encodeURIComponent(hintsQuery)}`, init);
+      if (!resp.ok) return null;
+      return (await resp.json()) as HintsResponse;
+    } finally {
+      clearTimeout(to);
+      parent.removeEventListener("abort", onAbort);
+    }
+  }
+
+  // Query a single relay for one round and return ALL verified zones (the
+  // chain walk picks what it needs). Fresh ctx seeded from the zone cache,
+  // mirroring the regular query path.
+  private async liveQueryRelay(
+    request: QueryRequest,
+    url: string,
+    opts: ResolveLiveOptions | undefined,
+    signal: AbortSignal,
+  ): Promise<{ zones: FabricZone[]; bytes: number; fetchMs: number; verifyMs: number }> {
+    const ctx = this.provider.createQueryContext();
+    if (!opts?.noCache) {
+      for (const q of request.queries) {
+        const cached = this.zoneCache.get(q.space);
+        if (cached) ctx.addZone(cached.bytes);
+      }
+    }
+    const qParts: string[] = [];
+    const hintParts: string[] = [];
+    for (const q of request.queries) {
+      ctx.addRequest(q.space);
+      qParts.push(q.space);
+      for (const h of q.handles) {
+        if (h) { ctx.addRequest(`${h}${q.space}`); qParts.push(`${h}${q.space}`); }
+      }
+      if (q.epoch_hint) hintParts.push(`${q.space}:${q.epoch_hint.root}:${q.epoch_hint.height}`);
+    }
+    let queryUrl = `${url}/query?q=${encodeURIComponent(qParts.join(","))}`;
+    if (hintParts.length) queryUrl += `&hints=${encodeURIComponent(hintParts.join(","))}`;
+
+    const init: RequestInit = { signal };
+    if (opts?.noCache) init.cache = "no-store";
+    const tf = Date.now();
+    const resp = await fetch(queryUrl, init);
+    if (!resp.ok) { this.pool.markFailed(url); throw new FabricError(`relay error (${resp.status})`, "relay", resp.status); }
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const fetchMs = Date.now() - tf;
+    const tv = Date.now();
+    const options = this.devMode ? 1 : 0;
+    const verified = this.veritas!.verifyWithOptions(ctx, bytes, options);
+    const verifyMs = Date.now() - tv;
+    this.pool.markAlive(url);
+    const zones = verified.zones();
+    // Cache root zones (spaces) so later resolves pass an epoch_hint and the
+    // relay can skip re-sending the ZK receipt — the bulk of the payload.
+    if (!opts?.noCache) {
+      for (const z of zones) {
+        if (z.keyname.startsWith("@") || z.keyname.startsWith("#")) {
+          this.zoneCache.set(z.keyname, { bytes: z.toBytes(), zone: z });
+        }
+      }
+    }
+    return { zones, bytes: bytes.length, fetchMs, verifyMs };
+  }
+
+  /** Group a batch of handles by space into a QueryRequest, attaching cached
+   *  epoch hints (so the relay can skip the ZK receipt). */
+  private buildBatchRequest(handles: string[], opts?: ResolveLiveOptions): QueryRequest {
+    const bySpace = new Map<string, string[]>();
+    for (const h of handles) {
+      const { space, label } = parseHandle(h);
+      const arr = bySpace.get(space) ?? [];
+      if (label) arr.push(label);
+      bySpace.set(space, arr);
+    }
+    const queries: Query[] = [];
+    for (const [space, labels] of bySpace) {
+      const q: Query = { space, handles: labels };
+      if (!opts?.noCache) {
+        const onchain = this.zoneCache.get(space)?.zone.toJson()?.commitment?.value?.onchain;
+        if (onchain) q.epoch_hint = { root: onchain.state_root, height: onchain.block_height };
+      }
+      queries.push(q);
+    }
+    return { queries };
+  }
+
+  /** Resolve a handle's full (possibly nested) chain against ONE relay, walking
+   *  the lookup round by round. Returns the final leaf zone — so the live engine
+   *  treats a nested resolve exactly like a single one (fast/fresh/fallback all
+   *  key off the leaf). Single-level handles resolve in one round. */
+  private async resolveChainVia(
+    handle: string,
+    url: string,
+    opts: ResolveLiveOptions | undefined,
+    signal: AbortSignal,
+  ): Promise<{ zone: FabricZone | null; bytes: number; fetchMs: number; verifyMs: number }> {
+    const lookup = this.provider.createLookup([handle]);
+    const all: FabricZone[] = [];
+    let bytes = 0;
+    let fetchMs = 0;
+    let verifyMs = 0;
+    let prev: string[] = [];
+    let batch = lookup.start();
+    while (batch.length > 0) {
+      if (arraysEqual(batch, prev)) break; // no progress — avoid a loop
+      const request = this.buildBatchRequest(batch, opts);
+      const r = await this.liveQueryRelay(request, url, opts, signal);
+      all.push(...r.zones);
+      bytes += r.bytes;
+      fetchMs += r.fetchMs;
+      verifyMs += r.verifyMs;
+      prev = batch;
+      batch = lookup.advance(r.zones);
+    }
+    const expanded = lookup.expandZones(all);
+    const zone = expanded.find((z) => z.keyname === handle) ?? null;
+    return { zone, bytes, fetchMs, verifyMs };
+  }
+
   /** Export a certificate chain for a handle. */
   async export(handle: string): Promise<Uint8Array> {
     const lookup = this.provider.createLookup([handle]);
@@ -935,7 +1474,7 @@ export class Fabric {
     }
 
     const expanded = lookup.expandZones(allZones);
-    const leaf = expanded.find((z) => z.handle === handle);
+    const leaf = expanded.find((z) => z.keyname === handle);
     if (!leaf) return null;
 
     // Space roots (canonical starts with @ or #) other than the leaf, resolved
@@ -974,10 +1513,12 @@ export class Fabric {
         const cached = this.zoneCache.get(space);
         if (cached) {
           const json = cached.zone.toJson();
-          if (json?.commitment?.onchain) {
+          // commitment is a ProvableOption: { status, value: { onchain } }.
+          const onchain = json?.commitment?.value?.onchain;
+          if (onchain) {
             q.epoch_hint = {
-              root: json.commitment.onchain.state_root,
-              height: json.commitment.onchain.block_height,
+              root: onchain.state_root,
+              height: onchain.block_height,
             };
           }
         }
@@ -990,6 +1531,24 @@ export class Fabric {
   }
 
   private async query(
+    request: QueryRequest,
+    opts?: ResolveOptions,
+    retried = false,
+  ): Promise<VerifiedMessageHandle> {
+    try {
+      return await this.queryInner(request, opts);
+    } catch (e) {
+      // The pinned anchor went stale (chain advanced past it): refresh through
+      // the trust-appropriate path and retry exactly once.
+      if (!retried && this.autoRefreshAnchors && isStaleAnchorError(e)) {
+        await this.refreshAnchors();
+        return this.query(request, opts, true);
+      }
+      throw e;
+    }
+  }
+
+  private async queryInner(
     request: QueryRequest,
     opts?: ResolveOptions,
   ): Promise<VerifiedMessageHandle> {
@@ -1016,7 +1575,7 @@ export class Fabric {
     // Cache root zones (spaces like "@bitcoin" or "#12-12") unless bypassing.
     if (!opts?.noCache) {
       for (const zone of zones) {
-        const handle = zone.handle;
+        const handle = zone.keyname;
         if (handle.startsWith("@") || handle.startsWith("#")) {
           this.zoneCache.set(handle, { bytes: zone.toBytes(), zone });
         }
@@ -1043,6 +1602,7 @@ export class Fabric {
     }
 
     let lastErr: Error = new FabricError("no peers available", "no_peers");
+    let staleErr: Error | null = null;
 
     for (const url of relays) {
       try {
@@ -1092,6 +1652,10 @@ export class Fabric {
             undefined,
             { cause: e },
           );
+          // A stale pinned anchor fails every relay the same way; remember it so
+          // it's surfaced (and self-healed) even if a later relay fails for an
+          // unrelated reason and would otherwise mask it.
+          if (isStaleAnchorError(e)) staleErr = lastErr;
         }
       } catch (e) {
         this.pool.markFailed(url);
@@ -1102,7 +1666,9 @@ export class Fabric {
       }
     }
 
-    throw lastErr;
+    // Prefer surfacing a stale-anchor failure (actionable, self-healable) over
+    // an unrelated last error from a different relay.
+    throw staleErr ?? lastErr;
   }
 
   // ── Relay selection ──
@@ -1383,6 +1949,26 @@ function hintsQueryString(request: QueryRequest): string {
     }
   }
   return [...parts].join(",");
+}
+
+/** Extract a per-relay version summary from a hints response (for live display). */
+function liveVersion(h: HintsResponse, space: string, handle: string): RelayVersion {
+  const s = h.hints.find((x) => x.name === space);
+  let seq = s?.seq ?? 0;
+  if (s && handle !== space) {
+    for (const e of s.epochs ?? []) {
+      for (const r of e.res ?? []) if (r.name === handle) seq = Math.max(seq, r.seq);
+    }
+  }
+  return { epochTip: s?.epoch_tip ?? 0, seq, anchorTip: h.anchor_tip };
+}
+
+/** Whether a hints response indicates the relay holds the handle. */
+function hasHandle(h: HintsResponse, space: string, handle: string): boolean {
+  const s = h.hints.find((x) => x.name === space);
+  if (!s) return false;
+  if (handle === space) return true;
+  return (s.epochs ?? []).some((e) => (e.res ?? []).some((r) => r.name === handle));
 }
 
 function arraysEqual(a: string[], b: string[]): boolean {

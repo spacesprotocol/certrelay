@@ -11,16 +11,16 @@ func exampleResolveIntro() async throws {
     // </doc:resolve-intro>
 }
 
-/// Resolve a single handle
+/// Resolve a single keyname
 func exampleResolve() async throws {
     // <doc:resolve>
     let fabric = Fabric()
     guard let zone = try await fabric.resolve("alice@bitcoin") else {
-        print("handle not found")
+        print("keyname not found")
         return
     }
 
-    print("Handle found: \(zone.handle)")
+    print("Keyname found: \(zone.keyname)")
     // </doc:resolve>
 }
 
@@ -43,7 +43,7 @@ func exampleTrustAndVerification() async throws {
 
     // Does not require re-resolving, badge now checks
     // whether zone was against a trusted root
-    fabric.badge(zone) // Orange if handle is sovereign (final certificate)
+    fabric.badge(zone) // Orange if keyname is sovereign (final certificate)
 
     // Or from a semi-trusted source (e.g. an explorer you trust with qr scanned over HTTPS)
     // .badge() will not show Orange for roots in this trust pool,
@@ -62,7 +62,7 @@ func exampleTrustAndVerification() async throws {
     // </doc:verification>
 }
 
-/// Unpack records from a resolved handle
+/// Unpack records from a resolved keyname
 func exampleUnpackRecords() async throws {
     let fabric = Fabric()
     let zone = try await fabric.resolve("alice@bitcoin")!
@@ -83,7 +83,7 @@ func exampleUnpackRecords() async throws {
     // </doc:unpack-records>
 }
 
-/// Resolve multiple handles
+/// Resolve multiple keynames
 func exampleResolveAll() async throws {
     let fabric = Fabric()
 
@@ -91,27 +91,27 @@ func exampleResolveAll() async throws {
     let zones = try await fabric.resolveAll(["alice@bitcoin", "bob@bitcoin"])
 
     for zone in zones {
-        print("\(zone.handle): \(zone.sovereignty)")
+        print("\(zone.keyname): \(zone.sovereignty)")
     }
     // </doc:resolve-all>
 }
 
-/// Resolve a handle and export its certificate chain in one pass
+/// Resolve a keyname and export its certificate chain in one pass
 func exampleResolveWithCerts() async throws {
     let fabric = Fabric()
 
     // <doc:resolve-with-certs>
     guard let resolved = try await fabric.resolveWithCerts("alice@bitcoin") else {
-        print("handle not found")
+        print("keyname not found")
         return
     }
 
-    print("handle: \(resolved.zone.handle)")
+    print("keyname: \(resolved.zone.keyname)")
 
     // Parent spaces, immediate parent first. Each zone carries its own
     // commitment/finality (see zone.commitment) for provenance.
     for parent in resolved.parents {
-        print("  parent \(parent.handle): \(parent.sovereignty)")
+        print("  parent \(parent.keyname): \(parent.sovereignty)")
     }
 
     // resolved.certs is the full .spacecert chain, ready to persist or verify.
@@ -161,11 +161,11 @@ func exampleResolveById() async throws {
 
     // <doc:resolve-by-id>
     guard let zone = try await fabric.resolveById("num1qx8dtlzq...") else {
-        print("handle not found")
+        print("keyname not found")
         return
     }
 
-    print("Handle found: \(zone.handle)")
+    print("Keyname found: \(zone.keyname)")
     // </doc:resolve-by-id>
 }
 
@@ -177,7 +177,7 @@ func exampleSearchAddr() async throws {
     let zones = try await fabric.searchAddr("nostr", "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6")
 
     for zone in zones {
-        print("\(zone.handle): \(zone.sovereignty)")
+        print("\(zone.keyname): \(zone.sovereignty)")
     }
     // </doc:search-addr>
 }
@@ -198,7 +198,7 @@ func exampleMessageBuilder() async throws {
     // <doc:message-builder>
     let cert = try CertificateChain.fromSlice(certBytes)
     var builder = MessageBuilder()
-    builder.addHandle(cert, records)
+    builder.addKeyname(cert, records)
 
     let proofBytes = try await fabric.prove(builder.chainProofRequest())
     let proof = try ChainProof.fromSlice(proofBytes)

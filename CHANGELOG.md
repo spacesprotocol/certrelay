@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.4.0](https://github.com/spacesprotocol/certrelay/compare/fabric-v0.3.0...fabric-v0.4.0)
+ - 2026-12-28
+
+### Features
+
+- *(fabric)* [**breaking**] Bump libveritas 0.5.0 → 0.6.0 (risc0 CVE fix)
+
+## [0.3.0](https://github.com/spacesprotocol/certrelay/compare/fabric-v0.2.14...fabric-v0.3.0)
+ - 2026-12-13
+
+### Features
+
+- *(fabric)* [**breaking**] Migrate to libveritas 0.5.0 (handle → keyname)
+
+## [0.2.14](https://github.com/spacesprotocol/certrelay/compare/fabric-v0.2.13...fabric-v0.2.14)
+ - 2026-12-06
+
+### Features
+
+- *(fabric-js)* ResolveLive supports nested handles
+- *(fabric-js)* UseResolveLive React hook (web + RN)
+- *(fabric-js)* Expose FabricZone.numId (genesis-derived, don't re-derive)
+
+## [0.2.13](https://github.com/spacesprotocol/certrelay/compare/fabric-v0.2.12...fabric-v0.2.13)
+ - 2026-12-06
+
+### Bug Fixes
+
+- *(fabric-js)* Send epoch_hint so relays skip the ZK receipt (40x smaller)
+
+### Features
+
+- *(fabric-rust)* Self-heal stale anchors — refresh + retry on stale verify
+- *(fabric-js)* Self-heal stale anchors — refresh + retry on stale verify
+- *(fabric-js)* ResolveLive — stale-while-revalidate resolve with live progress
+
 ## [0.2.12](https://github.com/spacesprotocol/certrelay/compare/fabric-v0.2.11...fabric-v0.2.12)
  - 2026-11-15
 

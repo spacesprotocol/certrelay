@@ -93,7 +93,7 @@ async fn run_resolve(args: Vec<String>) -> i32 {
     match fabric.resolve_all(&handle_refs).await {
         Ok(zones) => {
             for handle in &handles {
-                match zones.iter().find(|z| z.handle.to_string() == *handle) {
+                match zones.iter().find(|z| z.keyname.to_string() == *handle) {
                     Some(zone) => println!("{}", serde_json::to_string(zone).unwrap()),
                     None => eprintln!("{handle}: not found"),
                 }
